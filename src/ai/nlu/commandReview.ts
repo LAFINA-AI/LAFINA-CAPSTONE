@@ -266,11 +266,14 @@ export interface EditableProposalFields {
   readonly time: string | null;
   readonly endTime: string | null;
   readonly durationMinutes: number | null;
+  readonly snoozeMinutes?: number | null;
   readonly category: string | null;
   readonly details: string | null;
+  readonly supportsTitle?: boolean;
   readonly supportsDate: boolean;
   readonly supportsTime: boolean;
   readonly supportsEndTime: boolean;
+  readonly supportsSnoozeMinutes?: boolean;
   readonly supportsCategory: boolean;
   readonly supportsDetails: boolean;
 }
@@ -283,6 +286,7 @@ export interface ReviewEditPatch {
   date?: string | null;
   time?: string | null;
   endTime?: string | null;
+  snoozeMinutes?: number | null;
   category?: string | null;
   details?: string | null;
 }
@@ -3150,6 +3154,98 @@ const extractEditableFields = (
         supportsCategory: true,
         supportsDetails: true,
       });
+    case 'create_alarm':
+      return Object.freeze({
+        title: op.label,
+        date: op.oneShotDate,
+        time: `${String(op.hour).padStart(2, '0')}:${String(op.minute).padStart(
+          2,
+          '0',
+        )}`,
+        endTime: null,
+        durationMinutes: null,
+        category: null,
+        details: null,
+        supportsTitle: true,
+        supportsDate: op.repeatDays === 0,
+        supportsTime: true,
+        supportsEndTime: false,
+        supportsCategory: false,
+        supportsDetails: false,
+      });
+    case 'update_alarm':
+      return Object.freeze({
+        title: op.label,
+        date: op.oneShotDate,
+        time: `${String(op.hour).padStart(2, '0')}:${String(op.minute).padStart(
+          2,
+          '0',
+        )}`,
+        endTime: null,
+        durationMinutes: null,
+        category: null,
+        details: null,
+        supportsTitle: true,
+        supportsDate: op.repeatDays === 0,
+        supportsTime: true,
+        supportsEndTime: false,
+        supportsCategory: false,
+        supportsDetails: false,
+      });
+    case 'create_linked_reminder': {
+      const parts = localParts(op.reminder.triggerAt);
+      return Object.freeze({
+        title: op.title,
+        date: parts.date,
+        time: parts.time,
+        endTime: null,
+        durationMinutes: null,
+        category: null,
+        details: null,
+        supportsTitle: true,
+        supportsDate: true,
+        supportsTime: true,
+        supportsEndTime: false,
+        supportsCategory: false,
+        supportsDetails: false,
+      });
+    }
+    case 'reschedule_reminder': {
+      const parts = localParts(op.triggerAt);
+      return Object.freeze({
+        title: op.target.title,
+        date: parts.date,
+        time: parts.time,
+        endTime: null,
+        durationMinutes: null,
+        category: null,
+        details: null,
+        supportsTitle: false,
+        supportsDate: true,
+        supportsTime: true,
+        supportsEndTime: false,
+        supportsCategory: false,
+        supportsDetails: false,
+      });
+    }
+    case 'snooze_reminder':
+      return Object.freeze({
+        title: op.target.title,
+        date: null,
+        time: null,
+        endTime: null,
+        durationMinutes: null,
+        snoozeMinutes: op.minutes,
+        category: null,
+        details: null,
+        supportsTitle: false,
+        supportsDate: false,
+        supportsTime: false,
+        supportsEndTime: false,
+        supportsSnoozeMinutes: true,
+        supportsCategory: false,
+        supportsDetails: false,
+      });
     case 'update_task':
       return Object.freeze({
         title: op.title,
@@ -3157,13 +3253,13 @@ const extractEditableFields = (
         time: op.dueTime,
         endTime: null,
         durationMinutes: null,
-        category: null,
-        details: null,
+        category: op.category ?? null,
+        details: op.notes ?? null,
         supportsDate: true,
         supportsTime: true,
         supportsEndTime: false,
-        supportsCategory: false,
-        supportsDetails: false,
+        supportsCategory: true,
+        supportsDetails: true,
       });
     case 'update_schedule_item':
       return Object.freeze({
@@ -3187,12 +3283,12 @@ const extractEditableFields = (
         time: null,
         endTime: null,
         durationMinutes: null,
-        category: null,
+        category: op.category ?? null,
         details: op.body,
         supportsDate: false,
         supportsTime: false,
         supportsEndTime: false,
-        supportsCategory: false,
+        supportsCategory: true,
         supportsDetails: true,
       });
     default:
@@ -4954,9 +5050,10 @@ export const editReviewedCommand = (
   const op = current.operation;
 
   let nextTitle = fields.title;
-  if (patch.title !== undefined) {
+  if (fields.supportsTitle !== false && patch.title !== undefined) {
     const trimmedTitle = patch.title.trim();
-    if (!trimmedTitle) {
+    const allowEmptyTitle = op.op === 'create_alarm' || op.op === 'update_alarm';
+    if (!trimmedTitle && !allowEmptyTitle) {
       return {
         status: 'invalid',
         reply: 'Please enter a title before saving.',
@@ -4969,7 +5066,12 @@ export const editReviewedCommand = (
   if (fields.supportsDate && patch.date !== undefined) {
     const rawDate = patch.date === null ? '' : patch.date.trim();
     if (!rawDate) {
-      if (op.op === 'create_task' || op.op === 'update_task') {
+      if (
+        op.op === 'create_task' ||
+        op.op === 'update_task' ||
+        op.op === 'create_alarm' ||
+        op.op === 'update_alarm'
+      ) {
         nextDate = null;
       } else {
         return {
@@ -5053,10 +5155,200 @@ export const editReviewedCommand = (
     }
   }
 
+  if (op.op === 'create_alarm' || op.op === 'update_alarm') {
+    const alarmTime =
+      nextTime ||
+      `${String(op.hour).padStart(2, '0')}:${String(op.minute).padStart(
+        2,
+        '0',
+      )}`;
+    const result = prepareReviewedCommand(
+      ownerId,
+      {
+        intent: op.op,
+        title: op.op === 'create_alarm' ? nextTitle || null : null,
+        ...(op.op === 'update_alarm'
+          ? {
+              targetTime: `${String(op.target.hour).padStart(2, '0')}:${String(
+                op.target.minute,
+              ).padStart(2, '0')}`,
+              targetTitle: op.target.label || null,
+              newTitle: nextTitle || null,
+            }
+          : {}),
+        date: op.repeatDays === 0 ? nextDate : null,
+        time: alarmTime,
+        endTime: null,
+        durationMinutes: null,
+        category: 'Personal',
+        details: null,
+        snoozeMinutes: null,
+        confidence: 1,
+        source: 'fast_path',
+        rawTranscript: nextTitle || alarmTime,
+        isValid: true,
+        recurrenceRule: repeatDaysToRrule(op.repeatDays),
+      },
+      {surface: current.proposal.surface, referenceDate},
+    );
+    if (result.status === 'proposal') {
+      current.state = 'cancelled';
+    }
+    return result;
+  }
+
+  if (op.op === 'create_linked_reminder') {
+    if (!nextDate || !nextTime) {
+      return {
+        status: 'invalid',
+        reply: 'Please enter a valid date and time for this reminder.',
+      };
+    }
+    const triggerMs = localInstant(nextDate, nextTime);
+    const nowMs = referenceDate.getTime();
+    if (!Number.isFinite(triggerMs) || triggerMs <= nowMs) {
+      return {
+        status: 'invalid',
+        reply: `${friendlyDate(nextDate)} at ${format12HourTime(
+          nextTime,
+        )} has already passed. Please choose a future time.`,
+      };
+    }
+    const nextOp: PlannedOperation = {
+      op: 'create_linked_reminder',
+      source: op.source,
+      title: nextTitle,
+      reminder: {
+        id: op.reminder.id,
+        scheduledAt: op.reminder.scheduledAt,
+        triggerAt: new Date(triggerMs).toISOString(),
+      },
+    };
+    const nextDraft: Draft = {
+      heading: 'Set reminder',
+      title: nextTitle,
+      details: [
+        `Rings: ${friendlyDate(nextDate)} at ${format12HourTime(nextTime)}.`,
+        'It is linked to that item, so deleting the item removes it too.',
+      ],
+      assumptions: [],
+      warnings: [],
+      destructive: false,
+      operation: nextOp,
+    };
+    const now = Date.now();
+    const nextOperationId = generateId('op');
+    const expiresAt = now + REVIEW_TTL_MS;
+    const nextDelivery = patch.reminderDelivery ?? current.reminderDelivery;
+    const proposal: CommandProposal = Object.freeze({
+      operationId: nextOperationId,
+      conflictAlternatives: Object.freeze([]),
+      ownerId,
+      surface: current.proposal.surface,
+      intent: current.proposal.intent,
+      heading: nextDraft.heading,
+      title: nextDraft.title,
+      details: Object.freeze([...nextDraft.details]),
+      assumptions: Object.freeze([]),
+      warnings: Object.freeze([]),
+      destructive: false,
+      expiresAt,
+      draftFields: extractEditableFields(nextOp),
+      reminderDelivery: nextDelivery,
+      reply: composeReply(nextDraft),
+    });
+    current.state = 'cancelled';
+    reviews.set(nextOperationId, {
+      proposal,
+      operation: nextOp,
+      ownerId,
+      ownerEpoch: current.ownerEpoch,
+      sessionId,
+      expiresAt,
+      state: 'pending',
+      reminderDelivery: nextDelivery,
+    });
+    return {status: 'proposal', proposal, reply: proposal.reply};
+  }
+
+  if (op.op === 'reschedule_reminder') {
+    const result = prepareReviewedCommand(
+      ownerId,
+      {
+        intent: 'reschedule',
+        title: null,
+        date: nextDate,
+        time: nextTime,
+        endTime: null,
+        durationMinutes: null,
+        category: 'Academic',
+        details: null,
+        snoozeMinutes: null,
+        confidence: 1,
+        source: 'fast_path',
+        rawTranscript: `${nextDate ?? ''} ${nextTime ?? ''}`.trim(),
+        isValid: true,
+      },
+      {
+        surface: current.proposal.surface,
+        referenceDate,
+        ringingCall: {reminderId: op.target.id, generation: op.generation},
+      },
+    );
+    if (result.status === 'proposal') {
+      current.state = 'cancelled';
+    }
+    return result;
+  }
+
+  if (op.op === 'snooze_reminder') {
+    const nextMinutes =
+      patch.snoozeMinutes !== undefined && patch.snoozeMinutes !== null
+        ? Math.round(Number(patch.snoozeMinutes))
+        : op.minutes;
+    if (
+      !Number.isFinite(nextMinutes) ||
+      nextMinutes < 1 ||
+      nextMinutes > 180
+    ) {
+      return {
+        status: 'invalid',
+        reply: 'Please enter a snooze length between 1 and 180 minutes.',
+      };
+    }
+    const result = prepareReviewedCommand(
+      ownerId,
+      {
+        intent: 'snooze',
+        title: null,
+        date: null,
+        time: null,
+        endTime: null,
+        durationMinutes: null,
+        category: 'Academic',
+        details: null,
+        snoozeMinutes: nextMinutes,
+        confidence: 1,
+        source: 'fast_path',
+        rawTranscript: `snooze ${nextMinutes} minutes`,
+        isValid: true,
+      },
+      {
+        surface: current.proposal.surface,
+        referenceDate,
+        ringingCall: {reminderId: op.target.id, generation: op.generation},
+      },
+    );
+    if (result.status === 'proposal') {
+      current.state = 'cancelled';
+    }
+    return result;
+  }
+
   const nextCategory =
     fields.supportsCategory && patch.category !== undefined
-      ? (patch.category || '').trim() || fields.category || 'Personal'
-      : fields.category || 'Personal';
+      ? (patch.category || '').trim() || fields.category || null
+      : fields.category;
 
   let nextDetails: string | null = fields.details;
   if (
@@ -5114,6 +5406,7 @@ export const editReviewedCommand = (
       title: isUpdate && 'target' in op ? op.target.title : nextTitle,
       ...(isUpdate && 'target' in op ? {targetTitle: op.target.title} : {}),
       ...(isUpdate ? {newTitle: nextTitle} : {}),
+      ...(isUpdate && nextCategory ? {newCategory: nextCategory} : {}),
       ...(targetEntityType ? {targetEntityType} : {}),
       date: nextDate,
       time: nextTime,
@@ -5128,7 +5421,7 @@ export const editReviewedCommand = (
           : undefined,
       isPinned:
         op.op === 'update_note' ? op.isPinned ?? undefined : undefined,
-      category: nextCategory,
+      category: nextCategory || 'Personal',
       details: nextDetails,
       snoozeMinutes: null,
       confidence: 1,

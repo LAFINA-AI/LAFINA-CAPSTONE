@@ -22,6 +22,7 @@ import type {
   PrepareResult,
   ReviewEditPatch,
 } from '../../../ai/nlu/commandReview';
+import type {ReminderDeliveryStyle} from '../../../storage/reminderDeliveryStyleStore';
 import {CommandReviewCard} from '../chat/CommandReviewCard';
 import type {ActionCardStatus} from '../../../ai/voiceActions/types';
 import {ReminderDraftCard} from './cards/ReminderDraftCard';
@@ -55,8 +56,9 @@ export interface ActionCardHostProps {
   onConfirm?: () => void;
   onCancel?: () => void;
   onDismiss?: () => void;
-  /** Moves an event or time-block draft to a suggested free slot. */
+  /** Edits draft fields inline or moves an event/time-block to a suggested free slot. */
   onEdit?: (patch: ReviewEditPatch) => unknown;
+  onDeliveryChange?: (style: ReminderDeliveryStyle) => void;
   editError?: string | null;
   onOpenNote?: (noteId: string) => void;
   onSaveMemory?: (editedText?: string) => void;
@@ -93,6 +95,7 @@ export const ActionCardHost: React.FC<ActionCardHostProps> = ({
   onCancel = () => {},
   onDismiss = () => {},
   onEdit,
+  onDeliveryChange,
   editError,
   onOpenNote,
   onSaveMemory,
@@ -255,6 +258,9 @@ export const ActionCardHost: React.FC<ActionCardHostProps> = ({
           onConfirm={onConfirm}
           onCancel={onCancel}
           onDismiss={onDismiss}
+          onEdit={onEdit}
+          onDeliveryChange={onDeliveryChange}
+          editError={editError}
           testIDPrefix={testIDPrefix}
         />
       ) : isEventOrBlock ? (
@@ -276,6 +282,9 @@ export const ActionCardHost: React.FC<ActionCardHostProps> = ({
               ? (start, end) => onEdit({time: start, endTime: end})
               : undefined
           }
+          onEdit={onEdit}
+          onDeliveryChange={onDeliveryChange}
+          editError={editError}
           testIDPrefix={testIDPrefix}
         />
       ) : isNote ? (
@@ -287,6 +296,8 @@ export const ActionCardHost: React.FC<ActionCardHostProps> = ({
           onConfirm={onConfirm}
           onCancel={onCancel}
           onDismiss={onDismiss}
+          onEdit={onEdit}
+          editError={editError}
           testIDPrefix={testIDPrefix}
         />
       ) : (
@@ -305,6 +316,7 @@ export const ActionCardHost: React.FC<ActionCardHostProps> = ({
                 }
               : undefined
           }
+          onDeliveryChange={onDeliveryChange}
           editError={editError}
           testIDPrefix={testIDPrefix}
         />

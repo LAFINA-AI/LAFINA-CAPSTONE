@@ -39,6 +39,7 @@ import {
   extractExplicitMemory,
 } from './explicitMemory';
 import {db} from '../storage/database';
+import type {OperationReceipt} from '../storage/assistantOperationStore';
 import {personalMemoryStore} from '../storage/personalMemoryStore';
 import {plannerQueries} from '../storage/plannerQueries';
 import type {PlannerWindow} from '../storage/plannerQueries';
@@ -274,6 +275,7 @@ export interface ChatOrchestratorResult {
   resolvedReview?: {
     operationId: string;
     status: 'applied' | 'cancelled' | 'refused';
+    receipt?: OperationReceipt | null;
   };
   reply: string;
   /** A natural sentence to speak instead of the Markdown `reply` (audit M6). */
@@ -1619,11 +1621,18 @@ export class ChatOrchestrator {
           if (isTemp) {
             reviewTurns.delete(pendingProposal.operationId);
           } else {
+            const isDelete = outcome.receipt.intent.startsWith('delete_');
             markReviewMessageResolved(
               userId,
               pendingProposal.operationId,
               'confirmed',
               sessionId,
+              isDelete
+                ? undefined
+                : {
+                    entityType: outcome.receipt.entityType,
+                    entityId: outcome.receipt.entityId,
+                  },
             );
           }
         }
@@ -1656,6 +1665,7 @@ export class ChatOrchestrator {
           resolvedReview: {
             operationId: pendingProposal.operationId,
             status: outcome.status,
+            ...(outcome.status === 'applied' ? {receipt: outcome.receipt} : {}),
           },
           usedOnline: false,
           reply: outcome.reply,
@@ -2985,7 +2995,19 @@ export class ChatOrchestrator {
     ) {
       const turn = reviewTurns.get(operationId);
       if (outcome.status === 'applied') {
-        markReviewMessageResolved(userId, operationId, 'confirmed');
+        const isDelete = outcome.receipt.intent.startsWith('delete_');
+        markReviewMessageResolved(
+          userId,
+          operationId,
+          'confirmed',
+          undefined,
+          isDelete
+            ? undefined
+            : {
+                entityType: outcome.receipt.entityType,
+                entityId: outcome.receipt.entityId,
+              },
+        );
       }
       try {
         assistantMessage = chatStore.addMessage(
@@ -3158,13 +3180,31 @@ function rememberReviewTurn(
   }
 }
 
-/** Keeps the originating chat bubble linked when a pending draft is edited. */
+/** Keeps the originating chat bubble linked (and synced in SQLite) when a pending draft is edited. */
 export function rebindReviewTurn(
   oldOperationId: string,
   newOperationId: string,
+  userId?: string,
+  updatedContent?: string,
 ): void {
   const existing = reviewTurns.get(oldOperationId);
-  if (!existing || oldOperationId === newOperationId) return;
+  if (!existing) return;
+  if (userId && updatedContent) {
+    try {
+      chatStore.setReviewResolution(
+        userId,
+        existing.assistantMessageId,
+        null,
+        updatedContent,
+      );
+    } catch (error) {
+      console.warn(
+        '[ChatOrchestrator] Could not update edited review message content:',
+        error,
+      );
+    }
+  }
+  if (oldOperationId === newOperationId) return;
   reviewTurns.delete(oldOperationId);
   rememberReviewTurn(
     newOperationId,
@@ -3173,11 +3213,21 @@ export function rebindReviewTurn(
   );
 }
 
+const EDITABLE_REVIEW_ENTITY_TYPES = new Set([
+  'task',
+  'event',
+  'time_block',
+  'reminder',
+  'note',
+  'alarm',
+]);
+
 function markReviewMessageResolved(
   userId: string,
   operationId: string,
   status: ChatReviewResolutionStatus,
   fallbackSessionId?: string,
+  entity?: {entityType?: string | null; entityId?: string | null},
 ): void {
   try {
     const turn = reviewTurns.get(operationId);
@@ -3201,10 +3251,21 @@ function markReviewMessageResolved(
       }
     }
     if (!targetMessageId) return;
+    const includeEntity =
+      status === 'confirmed' &&
+      entity?.entityType &&
+      entity?.entityId &&
+      EDITABLE_REVIEW_ENTITY_TYPES.has(entity.entityType);
     chatStore.setReviewResolution(
       userId,
       targetMessageId,
-      {status, resolvedAt: new Date().toISOString()},
+      {
+        status,
+        resolvedAt: new Date().toISOString(),
+        ...(includeEntity
+          ? {entityType: entity.entityType, entityId: entity.entityId}
+          : {}),
+      },
       prev => formatResolvedReviewContent(prev),
     );
     reviewTurns.delete(operationId);

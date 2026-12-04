@@ -14,6 +14,8 @@ export interface CallNavigationTarget {
   entityId?: string;
   entityKind?: 'note' | 'task' | 'event' | 'block' | 'reminder';
   date?: string;
+  /** When true, open the target item's edit modal immediately where supported. */
+  openEditor?: boolean;
   /**
    * Legacy deep link from the dashboards: `'alarms'` is redirected in
    * `App.tsx` to Tools → Alarms (Alarms moved off the Schedule tab).

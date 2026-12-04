@@ -6,7 +6,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import {CheckCircle2} from 'lucide-react-native';
+import {CheckCircle2, Pencil} from 'lucide-react-native';
 import {useTheme} from '../contexts/ThemeContext';
 import {Fonts, FontSize, Layout, Spacing} from '../theme';
 
@@ -14,16 +14,18 @@ interface QuickChatSuccessCardProps {
   /** The confirmation text returned by the existing confirm call. */
   message: string;
   onViewInLafina: () => void;
+  onEditInLafina?: () => void;
   onDone: () => void;
 }
 
 /**
  * Floating LAFINA (UX `03` §8): shown after Confirm saved the change. The
- * panel never closes by itself; the student chooses Done or View in LAFINA.
+ * panel never closes by itself; the student chooses Done, Edit, or View in LAFINA.
  */
 export const QuickChatSuccessCard: React.FC<QuickChatSuccessCardProps> = ({
   message,
   onViewInLafina,
+  onEditInLafina,
   onDone,
 }) => {
   const {colors} = useTheme();
@@ -50,6 +52,20 @@ export const QuickChatSuccessCard: React.FC<QuickChatSuccessCardProps> = ({
         </Text>
       </View>
       <View style={styles.actions}>
+        {onEditInLafina ? (
+          <TouchableOpacity
+            onPress={onEditInLafina}
+            accessibilityRole="button"
+            accessibilityLabel="Edit in LAFINA"
+            testID="quick-success-edit"
+            style={styles.editButton}
+          >
+            <Pencil size={14} color={colors.primary} />
+            <Text style={[styles.secondaryLabel, {color: colors.primary}]}>
+              Edit
+            </Text>
+          </TouchableOpacity>
+        ) : null}
         <TouchableOpacity
           onPress={onViewInLafina}
           accessibilityRole="button"
@@ -91,9 +107,17 @@ const styles = StyleSheet.create({
   },
   actions: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     justifyContent: 'flex-end',
     alignItems: 'center',
     marginTop: Spacing.md,
+  },
+  editButton: {
+    minHeight: 48,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.xs,
+    paddingHorizontal: Spacing.sm,
   },
   secondary: {
     minHeight: 48,

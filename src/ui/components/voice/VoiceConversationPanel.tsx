@@ -3163,6 +3163,9 @@ export const VoiceConversationPanel: React.FC<VoiceConversationPanelProps> = ({
       const phase = conversationRef.current?.snapshot.phase ?? 'idle';
       if (phase !== 'idle' && phase !== 'ended') return;
       const next = predictCallMode(ownerRef.current, connectedRef.current);
+      if (next.mode === 'online') {
+        callsRef.current.online.clearFailure?.();
+      }
       setCallMode(prev =>
         prev.mode === next.mode && prev.reason === next.reason ? prev : next,
       );
@@ -3191,7 +3194,8 @@ export const VoiceConversationPanel: React.FC<VoiceConversationPanelProps> = ({
     if (
       onlineFailure.kind === 'offline' ||
       onlineFailure.kind === 'connect_failed'
-    )
+    ) {
+      callsRef.current.online.clearFailure?.();
       startCallRef.current({
         mode: 'offline',
         reason:
@@ -3199,6 +3203,7 @@ export const VoiceConversationPanel: React.FC<VoiceConversationPanelProps> = ({
             ? 'no_internet'
             : 'online_unavailable',
       });
+    }
   }, [onlineFailure]);
   // Once the online call is connected, a later failure is not a start failure.
   useEffect(() => {
@@ -4479,6 +4484,9 @@ export const VoiceConversationPanel: React.FC<VoiceConversationPanelProps> = ({
                 expired={shownCard === 'review' ? review?.expired : false}
                 busy={shownCard === 'batch' ? batchBusy : review?.busy}
                 editError={shownCard === 'review' ? review?.editError : null}
+                onDeliveryChange={
+                  shownCard === 'review' ? review?.setDelivery : undefined
+                }
                 onEditMemoryText={text => {
                   memoryEditedTextRef.current = text;
                 }}
@@ -4591,7 +4599,10 @@ export const VoiceConversationPanel: React.FC<VoiceConversationPanelProps> = ({
                 }}
                 testIDPrefix="voice-conversation-review"
               />
-              {shownCard === 'review' && review?.proposal && !review.busy && (
+              {shownCard === 'review' &&
+                review?.proposal &&
+                !review.busy &&
+                !review.expired && (
                 <View style={styles.draftRevisionRow}>
                   <TextInput
                     value={draftCorrection}

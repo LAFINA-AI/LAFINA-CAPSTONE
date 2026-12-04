@@ -52,6 +52,8 @@ interface QuickChatConversationProps {
   onCardOpenChange?: (open: boolean) => void;
   /** Incremented by the panel header's Clear action to reset local UI state. */
   clearSignal?: number;
+  /** Current Quick Chat session id; switching sessions clears transient cards. */
+  activeSessionId?: string | null;
   /** Tells the panel whether the current chat has anything clearable. */
   onHasContentChange?: (hasContent: boolean) => void;
 }
@@ -71,6 +73,7 @@ export const QuickChatConversation: React.FC<QuickChatConversationProps> = ({
   onlineMode,
   onCardOpenChange,
   clearSignal = 0,
+  activeSessionId = null,
   onHasContentChange,
 }) => {
   const {colors} = useTheme();
@@ -97,14 +100,16 @@ export const QuickChatConversation: React.FC<QuickChatConversationProps> = ({
   const [notice, setNotice] = useState('');
   const inputRef = useRef<TextInput>(null);
   const scrollRef = useRef<ScrollView>(null);
-  /** Synchronous guard: a double tap on Send sends once. */
-  const sendingRef = useRef(false);
+  /** Monotonic request fence: double tap sends once, and Stop/Clear immediately unlocks new sends. */
+  const sendSeqRef = useRef(0);
+  const inFlightSeqRef = useRef<number | null>(null);
   const flushRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mounted = useRef(true);
   const ownerRef = useRef(userId);
   ownerRef.current = userId;
   const prevUserIdRef = useRef(userId);
   const prevClearSignalRef = useRef(clearSignal);
+  const prevSessionIdRef = useRef(activeSessionId);
 
   useEffect(() => {
     mounted.current = true;
@@ -122,7 +127,8 @@ export const QuickChatConversation: React.FC<QuickChatConversationProps> = ({
       clearTimeout(flushRef.current);
       flushRef.current = null;
     }
-    sendingRef.current = false;
+    sendSeqRef.current += 1;
+    inFlightSeqRef.current = null;
     setSuccess(null);
     setUndoOffer(null);
     setMultiStep(false);
@@ -132,6 +138,21 @@ export const QuickChatConversation: React.FC<QuickChatConversationProps> = ({
     setDraft('');
   }, [userId]);
 
+  // Switching to a different saved history chat clears transient cards without
+  // wiping them when the student simply opens and closes History.
+  useEffect(() => {
+    const prev = prevSessionIdRef.current;
+    prevSessionIdRef.current = activeSessionId;
+    if (prev && activeSessionId && prev !== activeSessionId) {
+      review.dismiss();
+      setSuccess(null);
+      setUndoOffer(null);
+      setMultiStep(false);
+      setCardNotice('');
+      setNotice('');
+    }
+  }, [activeSessionId, review]);
+
   // Reset local UI state when the student taps Clear in the panel header.
   useEffect(() => {
     if (clearSignal === prevClearSignalRef.current) return;
@@ -140,6 +161,8 @@ export const QuickChatConversation: React.FC<QuickChatConversationProps> = ({
       clearTimeout(flushRef.current);
       flushRef.current = null;
     }
+    sendSeqRef.current += 1;
+    inFlightSeqRef.current = null;
     review.dismiss();
     setSuccess(null);
     setUndoOffer(null);
@@ -218,10 +241,15 @@ export const QuickChatConversation: React.FC<QuickChatConversationProps> = ({
 
   const send = useCallback(async () => {
     const text = draft.trim();
-    if (!text || sendingRef.current || quickChatController.isBusy(userId)) {
+    if (
+      !text ||
+      inFlightSeqRef.current !== null ||
+      quickChatController.isBusy(userId)
+    ) {
       return;
     }
-    sendingRef.current = true;
+    const seq = ++sendSeqRef.current;
+    inFlightSeqRef.current = seq;
     setNotice('');
     setCardNotice('');
     setSuccess(null);
@@ -232,20 +260,22 @@ export const QuickChatConversation: React.FC<QuickChatConversationProps> = ({
     const startedAt = new Date().toISOString();
     const showLatest = () => {
       flushRef.current = null;
-      if (mounted.current) setStreaming({text: latest, at: startedAt});
+      if (mounted.current && inFlightSeqRef.current === seq) {
+        setStreaming({text: latest, at: startedAt});
+      }
     };
     try {
       const outcome = await quickChatController.send(userId, text, {
         onlineMode,
         onReplyText: replySoFar => {
-          if (!mounted.current || !sendingRef.current) return;
+          if (!mounted.current || inFlightSeqRef.current !== seq) return;
           latest = replySoFar;
           if (!flushRef.current) {
             flushRef.current = setTimeout(showLatest, STREAM_REPAINT_MS);
           }
         },
       });
-      if (!mounted.current) return;
+      if (!mounted.current || sendSeqRef.current !== seq) return;
       if (outcome.status === 'done') {
         const {result} = outcome;
         setUndoOffer(result.undo ?? null);
@@ -257,6 +287,18 @@ export const QuickChatConversation: React.FC<QuickChatConversationProps> = ({
           // Conversational confirm/cancel resolved the open card.
           quickChatController.setCardSource(userId, null);
           review.dismiss();
+          if (result.resolvedReview.status === 'applied') {
+            const receipt = result.resolvedReview.receipt;
+            const isDelete = Boolean(receipt?.intent?.startsWith('delete_'));
+            setSuccess({
+              message: result.reply,
+              target: quickChatTargetFor(
+                userId,
+                isDelete ? null : receipt,
+              ),
+            });
+            Keyboard.dismiss();
+          }
         } else {
           // The words behind the card, given back on Cancel (even after
           // the panel was closed and reopened). For a multi-turn follow-up
@@ -284,12 +326,14 @@ export const QuickChatConversation: React.FC<QuickChatConversationProps> = ({
         setDraft(current => (current.trim() ? current : text));
       }
     } finally {
-      if (flushRef.current) {
-        clearTimeout(flushRef.current);
-        flushRef.current = null;
+      if (inFlightSeqRef.current === seq) {
+        if (flushRef.current) {
+          clearTimeout(flushRef.current);
+          flushRef.current = null;
+        }
+        if (mounted.current) setStreaming(null);
+        inFlightSeqRef.current = null;
       }
-      if (mounted.current) setStreaming(null);
-      sendingRef.current = false;
     }
   }, [draft, onlineMode, userId, review]);
 
@@ -373,6 +417,14 @@ export const QuickChatConversation: React.FC<QuickChatConversationProps> = ({
     void floatingAssistantNative.openMainApp();
   }, [success]);
 
+  const editInLafina = useCallback(() => {
+    if (success) {
+      quickChatPresence.requestNavigation({...success.target, openEditor: true});
+    }
+    Keyboard.dismiss();
+    void floatingAssistantNative.openMainApp();
+  }, [success]);
+
   const done = useCallback(() => {
     Keyboard.dismiss();
     void floatingAssistantNative.closeQuickChat();
@@ -386,6 +438,8 @@ export const QuickChatConversation: React.FC<QuickChatConversationProps> = ({
 
   const stop = useCallback(() => {
     const pending = quickChatController.getTranscript(userId).slice(-1)[0];
+    sendSeqRef.current += 1;
+    inFlightSeqRef.current = null;
     quickChatController.stop();
     if (flushRef.current) {
       clearTimeout(flushRef.current);
@@ -498,6 +552,9 @@ export const QuickChatConversation: React.FC<QuickChatConversationProps> = ({
             <QuickChatSuccessCard
               message={success.message}
               onViewInLafina={viewInLafina}
+              onEditInLafina={
+                success.target.entityId ? editInLafina : undefined
+              }
               onDone={done}
             />
           ) : null}

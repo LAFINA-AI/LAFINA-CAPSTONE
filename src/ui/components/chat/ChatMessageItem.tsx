@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   FileSpreadsheet,
   FileText,
+  Pencil,
   Presentation,
   Share2,
   XCircle,
@@ -39,6 +40,8 @@ interface ChatMessageItemProps {
   timingLabel?: string;
   /** Opens the passages this reply's citation names ("See passages"). */
   onViewSources?: (item: ChatMessage) => void;
+  /** Opens/edits the saved entity from a confirmed review bubble. */
+  onOpenReviewEntity?: (entityType: string, entityId: string) => void;
 }
 
 const AttachmentIcon: React.FC<{format: string; color: string}> = ({
@@ -64,6 +67,7 @@ export const ChatMessageItem = React.memo(function MessageRow({
   onUndoMemory,
   timingLabel,
   onViewSources,
+  onOpenReviewEntity,
 }: ChatMessageItemProps) {
   const isUser = item.sender === 'user';
   const {colors, isDarkMode, isModern, modernPalette, modernShadows} =
@@ -166,10 +170,39 @@ export const ChatMessageItem = React.memo(function MessageRow({
             style={styles.reviewStatusHeader}
             testID="chat-review-confirmed-badge"
           >
-            <CheckCircle2 size={15} color={confirmedInk} />
-            <Text style={[styles.reviewStatusText, {color: confirmedInk}]}>
-              Confirmed · Saved
-            </Text>
+            <View style={styles.reviewStatusLeft}>
+              <CheckCircle2 size={15} color={confirmedInk} />
+              <Text style={[styles.reviewStatusText, {color: confirmedInk}]}>
+                Confirmed · Saved
+              </Text>
+            </View>
+            {reviewResolution?.entityType &&
+            reviewResolution?.entityId &&
+            onOpenReviewEntity ? (
+              <TouchableOpacity
+                style={[
+                  styles.reviewEditChip,
+                  {borderColor: confirmedBorder},
+                ]}
+                onPress={() =>
+                  onOpenReviewEntity(
+                    reviewResolution.entityType!,
+                    reviewResolution.entityId!,
+                  )
+                }
+                activeOpacity={0.75}
+                accessibilityRole="button"
+                accessibilityLabel="Edit saved item"
+                testID={`chat-review-edit-saved-${item.id}`}
+              >
+                <Pencil size={12} color={confirmedInk} />
+                <Text
+                  style={[styles.reviewEditChipText, {color: confirmedInk}]}
+                >
+                  Edit
+                </Text>
+              </TouchableOpacity>
+            ) : null}
           </View>
         ) : isCancelledReview ? (
           <View
@@ -404,8 +437,30 @@ const styles = StyleSheet.create({
   reviewStatusHeader: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    justifyContent: 'space-between',
+    gap: 8,
     marginBottom: 8,
+  },
+  reviewStatusLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexShrink: 1,
+  },
+  reviewEditChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    borderWidth: 1,
+    borderRadius: 999,
+    paddingHorizontal: 10,
+    paddingVertical: 3,
+    minHeight: 28,
+  },
+  reviewEditChipText: {
+    fontFamily: Fonts.heading,
+    fontSize: 12,
+    fontWeight: '700',
   },
   reviewStatusText: {
     fontFamily: Fonts.heading,

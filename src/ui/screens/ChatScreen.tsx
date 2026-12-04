@@ -1,6 +1,10 @@
 import {ChatSyncNotice} from '../components/chat/ChatSyncNotice';
 import {ScreenOverlays} from '../navigation/RetainedTab';
-import type {CallNavigationRequest} from '../navigation/callNavigation';
+import type {
+  CallNavigationRequest,
+  CallNavigationTarget,
+} from '../navigation/callNavigation';
+import {quickChatTargetFor} from '../quickChat/quickChatTargets';
 import React, {useState, useEffect, useRef, useCallback, useMemo} from 'react';
 import {
   View,
@@ -426,6 +430,8 @@ export interface ChatScreenProps {
   onCallLafina?: () => void;
   /** Opens a skill the student asked for in Chat (ADR-041), on their tap. */
   onOpenSkill?: (launch: SkillLaunch) => void;
+  /** Opens/edits a saved planner entity from a confirmed review bubble or grouped card. */
+  onNavigate?: (target: CallNavigationTarget) => void;
   openRequest?: CallNavigationRequest;
   onOpenRequestHandled?: (requestId: string) => void;
 }
@@ -436,6 +442,7 @@ export const ChatScreen = React.memo(function ChatScreenView({
   onRefresh,
   onCallLafina,
   onOpenSkill,
+  onNavigate,
   openRequest,
   onOpenRequestHandled,
 }: ChatScreenProps) {
@@ -1655,6 +1662,13 @@ export const ChatScreen = React.memo(function ChatScreenView({
     return true;
   };
 
+  const handleSendRef = useRef<
+    (
+      overrideText?: string,
+      sendOptions?: {preserveDraft?: boolean},
+    ) => Promise<void>
+  >(async () => undefined);
+
   const handleOpenFormatPicker = () => {
     setFormatPickerOpen(true);
   };
@@ -1698,7 +1712,7 @@ export const ChatScreen = React.memo(function ChatScreenView({
         return;
       }
 
-      await handleSend(`Scan schedule:\n\n${ocrResult.rawText}`, {
+      await handleSendRef.current(`Scan schedule:\n\n${ocrResult.rawText}`, {
         preserveDraft: true,
       });
     } catch (err: any) {
@@ -1756,7 +1770,7 @@ export const ChatScreen = React.memo(function ChatScreenView({
         return;
       }
 
-      await handleSend(`Scan schedule:\n\n${ocrResult.rawText}`, {
+      await handleSendRef.current(`Scan schedule:\n\n${ocrResult.rawText}`, {
         preserveDraft: true,
       });
     } catch (err: any) {
@@ -1824,7 +1838,11 @@ export const ChatScreen = React.memo(function ChatScreenView({
   ) => {
     const sentAt = monotonicNow();
     const query = (overrideText || chatDraftStore.get(userId)).trim();
-    if (!query || isSendingRef.current || ustpChatBlocked) return;
+    const activeUstpBlocked =
+      !isTemporaryChatRef.current &&
+      isUstpSessionId(shownChatIdRef.current) &&
+      !schoolEnabled;
+    if (!query || isSendingRef.current || activeUstpBlocked) return;
     const sendTicket = ++sendTicketRef.current;
     // One trace per request, handed to this request only. A late callback
     // from an older request can never reach it.
@@ -1992,12 +2010,20 @@ export const ChatScreen = React.memo(function ChatScreenView({
           (result.resolvedReview.status === 'applied' ||
             result.resolvedReview.status === 'cancelled')
         ) {
+          const receipt = result.resolvedReview.receipt;
+          const isDelete = Boolean(receipt?.intent?.startsWith('delete_'));
           updateTempReviewMessage(
             result.resolvedReview.status === 'applied'
               ? 'confirmed'
               : 'cancelled',
             result.reply,
             prevSource?.messageId,
+            result.resolvedReview.status === 'applied' && !isDelete && receipt
+              ? {
+                  entityType: receipt.entityType,
+                  entityId: receipt.entityId,
+                }
+              : undefined,
           );
         }
         reviewSourceRef.current = null;
@@ -2072,6 +2098,7 @@ export const ChatScreen = React.memo(function ChatScreenView({
       }
     }
   };
+  handleSendRef.current = handleSend;
 
   const handleUndo = (token: string) => {
     const requestUser = userId;
@@ -2094,6 +2121,7 @@ export const ChatScreen = React.memo(function ChatScreenView({
     status: 'confirmed' | 'cancelled',
     summary: string,
     targetMessageId?: string,
+    entity?: {entityType?: string | null; entityId?: string | null},
   ) => {
     const resolvedAt = new Date().toISOString();
     setTempMessages(prev => {
@@ -2119,7 +2147,16 @@ export const ChatScreen = React.memo(function ChatScreenView({
           ? {
               ...msg,
               content: formatResolvedReviewContent(msg.content),
-              reviewResolution: {status, summary, resolvedAt},
+              reviewResolution: {
+                status,
+                summary,
+                resolvedAt,
+                ...(status === 'confirmed' &&
+                entity?.entityType &&
+                entity?.entityId
+                  ? {entityType: entity.entityType, entityId: entity.entityId}
+                  : {}),
+              },
             }
           : msg,
       );
@@ -2137,10 +2174,18 @@ export const ChatScreen = React.memo(function ChatScreenView({
       if (!decision || activeUserRef.current !== requestUser) return;
       if (decision.outcome?.status === 'applied') {
         if (confirmedInTemp) {
+          const isDelete =
+            decision.outcome.receipt.intent.startsWith('delete_');
           updateTempReviewMessage(
             'confirmed',
             decision.reply,
             source?.messageId,
+            isDelete
+              ? undefined
+              : {
+                  entityType: decision.outcome.receipt.entityType,
+                  entityId: decision.outcome.receipt.entityId,
+                },
           );
         }
         reviewSourceRef.current = null;
@@ -2199,8 +2244,14 @@ export const ChatScreen = React.memo(function ChatScreenView({
     const previousId = review.proposal?.operationId;
     const edited = review.edit ? review.edit(patch) : null;
     if (edited?.status === 'proposal' && previousId) {
-      rebindReviewTurn(previousId, edited.proposal.operationId);
       const source = reviewSourceRef.current;
+      const isTempEdit = Boolean(source?.isTemporary ?? isTemporaryChat);
+      rebindReviewTurn(
+        previousId,
+        edited.proposal.operationId,
+        isTempEdit ? undefined : userId,
+        isTempEdit ? undefined : edited.reply,
+      );
       if (source?.operationId === previousId) {
         reviewSourceRef.current = {
           ...source,
@@ -2215,6 +2266,9 @@ export const ChatScreen = React.memo(function ChatScreenView({
             ),
           );
         }
+      }
+      if (!isTempEdit) {
+        loadMessages();
       }
     }
     return edited;
@@ -2420,8 +2474,6 @@ export const ChatScreen = React.memo(function ChatScreenView({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- recomputes only when userId or refreshTrigger changes student setup
     [userId, refreshTrigger],
   );
-  const handleSendRef = useRef(handleSend);
-  handleSendRef.current = handleSend;
   const handleStartUstpChatRef = useRef(handleStartUstpChat);
   handleStartUstpChatRef.current = handleStartUstpChat;
   const openRequestHandledRef = useRef(onOpenRequestHandled);
@@ -2956,6 +3008,14 @@ export const ChatScreen = React.memo(function ChatScreenView({
     [colors.background, isDarkMode, isModern, modernTheme, modernThemeExtras],
   );
 
+  const handleOpenReviewEntity = useCallback(
+    (entityType: string, entityId: string) => {
+      if (!onNavigate) return;
+      onNavigate(quickChatTargetFor(userId, {entityType, entityId}, true));
+    },
+    [onNavigate, userId],
+  );
+
   const flatListKeyExtractor = useCallback((item: ChatMessage) => item.id, []);
   const flatListRenderItem = useCallback(
     ({item}: {item: ChatMessage}) => (
@@ -2971,13 +3031,16 @@ export const ChatScreen = React.memo(function ChatScreenView({
         onOpenAttachment={handleOpenAttachment}
         timingLabel={perfOn ? timingLabels[item.id] : undefined}
         onViewSources={schoolEnabled ? handleViewSources : undefined}
+        onOpenReviewEntity={onNavigate ? handleOpenReviewEntity : undefined}
       />
     ),
     [
       handbookNotes,
       handleOpenAttachment,
+      handleOpenReviewEntity,
       handleUndoMemory,
       handleViewSources,
+      onNavigate,
       perfOn,
       replyFormat,
       schoolEnabled,
@@ -3304,6 +3367,29 @@ export const ChatScreen = React.memo(function ChatScreenView({
               void handleRetryChatMultiItem(itemId);
             }}
             onDismiss={() => setChatMultiBatch(null)}
+            onOpenItem={
+              onNavigate
+                ? item => {
+                    if (item.status === 'saved' && item.savedEntityId) {
+                      onNavigate({
+                        ownerId: userId,
+                        screen:
+                          item.kind === 'note' ||
+                          (item.kind === 'task' && !item.date)
+                            ? 'notes'
+                            : 'calendar',
+                        ...(item.kind === 'task' && !item.date
+                          ? {notesTab: 'todo'}
+                          : {}),
+                        entityKind: item.kind,
+                        entityId: item.savedEntityId,
+                        date: item.date,
+                        openEditor: true,
+                      });
+                    }
+                  }
+                : undefined
+            }
             onEditItemTitle={handleEditChatMultiItemTitle}
             onEditItemFields={handleEditChatMultiItemFields}
           />

@@ -6,14 +6,22 @@
  * Preserves transaction boundaries: no writes to SQLite until Confirm.
  */
 
-import React from 'react';
+import React, {useEffect, useState} from 'react';
 import {StyleSheet, Text, TouchableOpacity, View} from 'react-native';
-import {Bell, CircleAlert, CheckSquare} from 'lucide-react-native';
+import {Bell, CircleAlert, CheckSquare, Pencil} from 'lucide-react-native';
 import {Fonts, FontSize, Layout, Spacing} from '../../../theme';
 import {useTheme} from '../../../contexts/ThemeContext';
 import {useThemedStyles} from '../../../theme/createThemedStyles';
 import type {ThemeColors} from '../../../contexts/ThemeContext';
-import type {CommandProposal} from '../../../../ai/nlu/commandReview';
+import type {
+  CommandProposal,
+  ReviewEditPatch,
+} from '../../../../ai/nlu/commandReview';
+import type {ReminderDeliveryStyle} from '../../../../storage/reminderDeliveryStyleStore';
+import {
+  ReviewDeliverySelector,
+  ReviewInlineEditor,
+} from '../../chat/ReviewInlineEditor';
 import {ConfirmSaveButton} from './ConfirmSaveButton';
 import {CardDetailLine} from './CardDetailLine';
 
@@ -26,6 +34,9 @@ export interface ReminderDraftCardProps {
   onConfirm: () => void;
   onCancel: () => void;
   onDismiss: () => void;
+  onEdit?: (patch: ReviewEditPatch) => unknown;
+  onDeliveryChange?: (style: ReminderDeliveryStyle) => void;
+  editError?: string | null;
   testIDPrefix?: string;
 }
 
@@ -37,6 +48,9 @@ export const ReminderDraftCard: React.FC<ReminderDraftCardProps> = ({
   onConfirm,
   onCancel,
   onDismiss,
+  onEdit,
+  onDeliveryChange,
+  editError,
   testIDPrefix = 'reminder-draft',
 }) => {
   const {colors} = useTheme();
@@ -46,6 +60,13 @@ export const ReminderDraftCard: React.FC<ReminderDraftCardProps> = ({
   const Icon = isReminder ? Bell : CheckSquare;
   const accent = proposal.destructive ? colors.error : colors.primary;
   const actionText = `${proposal.heading} “${proposal.title}”`;
+  const fields = proposal.draftFields ?? null;
+  const canEdit = Boolean(!expired && !saved && fields && onEdit);
+  const [editing, setEditing] = useState(false);
+
+  useEffect(() => {
+    setEditing(false);
+  }, [proposal.operationId, expired, saved, fields]);
 
   return (
     <View
@@ -74,102 +95,148 @@ export const ReminderDraftCard: React.FC<ReminderDraftCardProps> = ({
         <Text style={styles.actionTitle}>{`“${proposal.title}”`}</Text>
       </Text>
 
-      <View style={[styles.detailsBox, themed.detailsBox]}>
-        {proposal.details.map((line, index) => (
-          <CardDetailLine
-            key={`detail-${index}`}
-            line={line}
-            testID={`${testIDPrefix}-detail-${index}`}
-          />
-        ))}
-      </View>
-
-      {proposal.assumptions.length > 0 ? (
-        <View
-          style={[styles.assumptionsBox, themed.assumptionsBox]}
-          testID={`${testIDPrefix}-assumptions`}
-        >
-          <Text style={[styles.sectionLabel, themed.secondaryText]}>
-            Assumed Defaults
-          </Text>
-          {proposal.assumptions.map((line, index) => (
-            <Text
-              key={`assump-${index}`}
-              style={[styles.line, themed.primaryText]}
-            >
-              {line}
-            </Text>
-          ))}
-        </View>
-      ) : null}
-
-      {proposal.warnings.map((line, index) => (
-        <View
-          key={`warn-${index}`}
-          style={styles.warningRow}
-          testID={`${testIDPrefix}-warning`}
-        >
-          <CircleAlert size={14} color={colors.warning} />
-          <Text style={[styles.line, styles.warningText, themed.primaryText]}>
-            {line}
-          </Text>
-        </View>
-      ))}
-
-      {expired ? (
-        <View style={styles.expiredContainer}>
-          <Text
-            style={[styles.footnote, {color: colors.error}]}
-            testID={`${testIDPrefix}-expired`}
-          >
-            This proposal expired. Nothing was saved to your tasks or reminders.
-          </Text>
-          <View style={styles.buttonRow}>
-            <TouchableOpacity
-              style={[styles.button, themed.secondaryButton]}
-              onPress={onDismiss}
-              accessibilityRole="button"
-              accessibilityLabel="Dismiss expired review"
-              testID={`${testIDPrefix}-dismiss`}
-            >
-              <Text style={[styles.buttonText, themed.primaryText]}>
-                Dismiss
-              </Text>
-            </TouchableOpacity>
-          </View>
-        </View>
+      {editing && fields && !expired && !saved && onEdit ? (
+        <ReviewInlineEditor
+          proposal={proposal}
+          fields={fields}
+          busy={busy}
+          accent={accent}
+          editError={editError}
+          onEdit={onEdit}
+          onCancel={() => setEditing(false)}
+          onSaved={() => setEditing(false)}
+          testIDPrefix={testIDPrefix}
+        />
       ) : (
-        <View style={styles.footerContainer}>
-          <Text style={[styles.footnote, themed.secondaryText]}>
-            {saved ? 'Saved.' : 'Nothing is saved until you confirm.'}
-          </Text>
-          <View style={styles.buttonRow}>
-            <TouchableOpacity
-              style={[styles.button, themed.secondaryButton]}
-              onPress={onCancel}
-              disabled={busy || saved}
-              accessibilityRole="button"
-              accessibilityLabel={`Cancel: ${actionText}`}
-              accessibilityState={{disabled: busy || saved}}
-              testID={`${testIDPrefix}-cancel`}
-            >
-              <Text style={[styles.buttonText, themed.primaryText]}>
-                Cancel
-              </Text>
-            </TouchableOpacity>
-            <ConfirmSaveButton
-              busy={busy}
-              saved={saved}
-              color={accent}
-              onPress={onConfirm}
-              accessibilityLabel={`Confirm: ${actionText}`}
-              testID={`${testIDPrefix}-confirm`}
-              buttonStyle={styles.button}
-              busyStyle={styles.buttonBusy}
-              textStyle={styles.buttonText}
-            />
+        <>
+          <View style={[styles.detailsBox, themed.detailsBox]}>
+            {proposal.details.map((line, index) => (
+              <CardDetailLine
+                key={`detail-${index}`}
+                line={line}
+                testID={`${testIDPrefix}-detail-${index}`}
+              />
+            ))}
           </View>
-        </View>
+
+          {proposal.assumptions.length > 0 ? (
+            <View
+              style={[styles.assumptionsBox, themed.assumptionsBox]}
+              testID={`${testIDPrefix}-assumptions`}
+            >
+              <Text style={[styles.sectionLabel, themed.secondaryText]}>
+                Assumed Defaults
+              </Text>
+              {proposal.assumptions.map((line, index) => (
+                <Text
+                  key={`assump-${index}`}
+                  style={[styles.line, themed.primaryText]}
+                >
+                  {line}
+                </Text>
+              ))}
+            </View>
+          ) : null}
+
+          {proposal.warnings.map((line, index) => (
+            <View
+              key={`warn-${index}`}
+              style={styles.warningRow}
+              testID={`${testIDPrefix}-warning`}
+            >
+              <CircleAlert size={14} color={colors.warning} />
+              <Text style={[styles.line, styles.warningText, themed.primaryText]}>
+                {line}
+              </Text>
+            </View>
+          ))}
+
+          {!expired && !saved && proposal.reminderDelivery && onDeliveryChange ? (
+            <ReviewDeliverySelector
+              value={proposal.reminderDelivery}
+              onChange={onDeliveryChange}
+              busy={busy}
+              accent={accent}
+              testIDPrefix={testIDPrefix}
+            />
+          ) : null}
+
+          {expired ? (
+            <View style={styles.expiredContainer}>
+              <Text
+                style={[styles.footnote, {color: colors.error}]}
+                testID={`${testIDPrefix}-expired`}
+              >
+                This proposal expired. Nothing was saved to your tasks or reminders.
+              </Text>
+              <View style={styles.buttonRow}>
+                <TouchableOpacity
+                  style={[styles.button, themed.secondaryButton]}
+                  onPress={onDismiss}
+                  accessibilityRole="button"
+                  accessibilityLabel="Dismiss expired review"
+                  testID={`${testIDPrefix}-dismiss`}
+                >
+                  <Text style={[styles.buttonText, themed.primaryText]}>
+                    Dismiss
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          ) : (
+            <View style={styles.footerContainer}>
+              <Text style={[styles.footnote, themed.secondaryText]}>
+                {saved ? 'Saved.' : 'Nothing is saved until you confirm.'}
+              </Text>
+              <View style={styles.buttonRow}>
+                {canEdit ? (
+                  <TouchableOpacity
+                    style={[
+                      styles.button,
+                      styles.editButton,
+                      themed.secondaryButton,
+                    ]}
+                    onPress={() => setEditing(true)}
+                    disabled={busy || saved}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Edit: ${actionText}`}
+                    accessibilityState={{disabled: busy || saved}}
+                    testID={`${testIDPrefix}-edit`}
+                  >
+                    <Pencil size={14} color={colors.textPrimary} />
+                    <Text style={[styles.buttonText, themed.primaryText]}>
+                      Edit
+                    </Text>
+                  </TouchableOpacity>
+                ) : null}
+                <TouchableOpacity
+                  style={[styles.button, themed.secondaryButton]}
+                  onPress={onCancel}
+                  disabled={busy || saved}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Cancel: ${actionText}`}
+                  accessibilityState={{disabled: busy || saved}}
+                  testID={`${testIDPrefix}-cancel`}
+                >
+                  <Text style={[styles.buttonText, themed.primaryText]}>
+                    Cancel
+                  </Text>
+                </TouchableOpacity>
+                <ConfirmSaveButton
+                  busy={busy}
+                  saved={saved}
+                  color={accent}
+                  onPress={onConfirm}
+                  accessibilityLabel={`Confirm: ${actionText}`}
+                  testID={`${testIDPrefix}-confirm`}
+                  buttonStyle={styles.button}
+                  busyStyle={styles.buttonBusy}
+                  textStyle={styles.buttonText}
+                />
+              </View>
+            </View>
+          )}
+        </>
       )}
     </View>
   );
@@ -277,16 +344,21 @@ const styles = StyleSheet.create({
   buttonRow: {
     flexDirection: 'row',
     justifyContent: 'flex-end',
+    flexWrap: 'wrap',
     gap: Spacing.sm,
   },
   button: {
     minHeight: 44,
-    minWidth: 88,
+    minWidth: 84,
     paddingVertical: Spacing.sm,
     paddingHorizontal: Spacing.md,
     borderRadius: Layout.borderRadiusButton,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  editButton: {
+    flexDirection: 'row',
+    gap: Spacing.xs,
   },
   buttonBusy: {
     opacity: 0.7,

@@ -6,7 +6,7 @@
  * and authoritative entity links.
  */
 
-import React, {useState} from 'react';
+import React, {useEffect, useState} from 'react';
 import {
   ScrollView,
   StyleSheet,
@@ -74,6 +74,10 @@ export const MultiActionCard: React.FC<MultiActionCardProps> = ({
   const [editingTitles, setEditingTitles] = useState<Record<string, string>>(
     {},
   );
+
+  useEffect(() => {
+    setEditingTitles({});
+  }, [batch.id, batch.revision]);
 
   const handleTitleChange = (itemId: string, text: string) => {
     setEditingTitles(prev => ({...prev, [itemId]: text}));
@@ -310,7 +314,7 @@ export const MultiActionCard: React.FC<MultiActionCardProps> = ({
                         ''
                       }
                       maxLength={
-                        field === 'body' ? 4000 : field === 'date' ? 10 : 5
+                        field === 'body' ? 4000 : field === 'date' ? 10 : 12
                       }
                       placeholder={
                         field === 'date'
@@ -318,8 +322,8 @@ export const MultiActionCard: React.FC<MultiActionCardProps> = ({
                           : field === 'body'
                           ? 'Note text'
                           : field === 'endTime'
-                          ? 'End HH:MM'
-                          : 'Time HH:MM'
+                          ? 'End (e.g. 4:00 PM or 16:00)'
+                          : 'Time (e.g. 3:00 PM or 15:00)'
                       }
                       placeholderTextColor={colors.textSecondary}
                       accessibilityLabel={`Edit ${field} for item ${index + 1}`}

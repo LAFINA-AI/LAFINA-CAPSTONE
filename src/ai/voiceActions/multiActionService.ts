@@ -526,6 +526,26 @@ export async function executeMultiActionBatch(
   };
 }
 
+const normalizeMultiTimeInput = (raw: string | undefined): string | undefined => {
+  if (!raw) return raw;
+  const trimmed = raw.trim();
+  const hhmm = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(trimmed);
+  if (hhmm) return `${hhmm[1].padStart(2, '0')}:${hhmm[2]}`;
+  const ampm = /^(\d{1,2})(?::([0-5]\d))?\s*(am|pm|a\.m\.|p\.m\.)$/i.exec(
+    trimmed,
+  );
+  if (ampm) {
+    const h = Number(ampm[1]);
+    const m = Number(ampm[2] ?? '0');
+    const isPm = ampm[3].toLowerCase().startsWith('p');
+    if (h >= 1 && h <= 12) {
+      const hour24 = isPm ? (h === 12 ? 12 : h + 12) : h === 12 ? 0 : h;
+      return `${String(hour24).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+    }
+  }
+  return raw;
+};
+
 /**
  * Revises a specific item inside the multi-action batch (P11-07).
  */
@@ -541,7 +561,16 @@ export function reviseMultiItem(
   for (const key of Object.keys(patch))
     if (!['title', 'date', 'time', 'endTime', 'body', 'priority'].includes(key))
       throw new Error('Unsupported grouped edit.');
-  Object.assign(target, patch);
+  const normalizedPatch: Partial<MultiActionItemData> = {
+    ...patch,
+    ...(patch.time !== undefined
+      ? {time: normalizeMultiTimeInput(patch.time)}
+      : {}),
+    ...(patch.endTime !== undefined
+      ? {endTime: normalizeMultiTimeInput(patch.endTime)}
+      : {}),
+  };
+  Object.assign(target, normalizedPatch);
   if (
     target.kind === 'event' &&
     target.time &&

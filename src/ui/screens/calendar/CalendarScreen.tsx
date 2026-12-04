@@ -398,13 +398,19 @@ export const CalendarScreen = React.memo(function CalendarScreenView({
         );
         return;
       }
+      const reminderDateObj =
+        resolved?.kind === 'reminder'
+          ? new Date(resolved.item.triggerAt)
+          : null;
       const date =
         resolved?.kind === 'task'
           ? resolved.item.dueDate
           : resolved?.kind === 'event' || resolved?.kind === 'block'
           ? resolved.item.date
           : resolved?.kind === 'reminder'
-          ? resolved.item.triggerAt.slice(0, 10)
+          ? reminderDateObj && !Number.isNaN(reminderDateObj.getTime())
+            ? formatLocalDate(reminderDateObj)
+            : resolved.item.triggerAt.slice(0, 10)
           : openRequest.date;
       if (date && /^\d{4}-\d{2}-\d{2}$/.test(date)) {
         const chosen = new Date(`${date}T12:00:00`);
@@ -422,13 +428,24 @@ export const CalendarScreen = React.memo(function CalendarScreenView({
         scheduleModalRef.current.openEdit(resolved.item, resolved.kind);
       } else if (resolved?.kind === 'block')
         blockModalRef.current.openEditBlock(resolved.item);
-      else if (resolved?.kind === 'reminder')
+      else if (resolved?.kind === 'reminder') {
+        const whenText =
+          reminderDateObj && !Number.isNaN(reminderDateObj.getTime())
+            ? reminderDateObj.toLocaleString([], {
+                weekday: 'short',
+                month: 'short',
+                day: 'numeric',
+                hour: 'numeric',
+                minute: '2-digit',
+              })
+            : resolved.item.triggerAt;
         Alert.alert(
           resolved.item.task,
-          `${reminderDescriptionText(resolved.item.description)}\n${
-            resolved.item.triggerAt
-          }\nStatus: ${resolved.item.status}`,
+          `${reminderDescriptionText(
+            resolved.item.description,
+          )}\n${whenText}\nStatus: ${resolved.item.status}`,
         );
+      }
     } catch {
       Alert.alert(
         'Item unavailable',

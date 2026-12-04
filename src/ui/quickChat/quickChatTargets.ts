@@ -10,15 +10,35 @@ import type {CallNavigationTarget} from '../navigation/callNavigation';
 export const quickChatTargetFor = (
   ownerId: string,
   receipt: Pick<OperationReceipt, 'entityType' | 'entityId'> | null | undefined,
+  openEditor = false,
 ): CallNavigationTarget => {
   const entityId = receipt?.entityId ?? undefined;
+  const editFlag = openEditor ? {openEditor: true} : {};
   switch (receipt?.entityType) {
     case 'event':
-      return {ownerId, screen: 'calendar', entityKind: 'event', entityId};
+      return {
+        ownerId,
+        screen: 'calendar',
+        entityKind: 'event',
+        entityId,
+        ...editFlag,
+      };
     case 'time_block':
-      return {ownerId, screen: 'calendar', entityKind: 'block', entityId};
+      return {
+        ownerId,
+        screen: 'calendar',
+        entityKind: 'block',
+        entityId,
+        ...editFlag,
+      };
     case 'reminder':
-      return {ownerId, screen: 'calendar', entityKind: 'reminder', entityId};
+      return {
+        ownerId,
+        screen: 'calendar',
+        entityKind: 'reminder',
+        entityId,
+        ...editFlag,
+      };
     case 'task':
       return {
         ownerId,
@@ -26,6 +46,7 @@ export const quickChatTargetFor = (
         notesTab: 'todo',
         entityKind: 'task',
         entityId,
+        ...editFlag,
       };
     case 'note':
       return {
@@ -34,10 +55,10 @@ export const quickChatTargetFor = (
         notesTab: 'notes',
         entityKind: 'note',
         entityId,
+        ...editFlag,
       };
     case 'alarm':
-      // App.tsx redirects this legacy section to Tools → Alarms.
-      return {ownerId, screen: 'calendar', scheduleSection: 'alarms'};
+      return {ownerId, screen: 'notes', notesTab: 'alarms', ...editFlag};
     default:
       return {ownerId, screen: 'calendar'};
   }

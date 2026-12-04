@@ -39,7 +39,10 @@ import {
 } from '../../ai/native/speechCapture';
 import type {OfflineSpeechCaptureHandle} from '../../ai/native/speechCapture';
 import {ensureMicrophonePermission} from '../../ai/stt/sttService';
-import {chatOrchestrator} from '../../ai/chatOrchestrator';
+import {
+  chatOrchestrator,
+  rebindReviewTurn,
+} from '../../ai/chatOrchestrator';
 import {ttsService} from '../../ai/tts/ttsService';
 import {createCallSpeechProvider} from '../../cloud/speechService';
 import type {
@@ -1155,7 +1158,19 @@ export const VoiceModal: React.FC<VoiceModalProps> = ({
                   }}
                   onCancel={handleCancelReview}
                   onDismiss={review.dismiss}
-                  onEdit={review.edit}
+                  onEdit={patch => {
+                    const prevId = review.proposal?.operationId;
+                    const edited = review.edit ? review.edit(patch) : null;
+                    if (edited?.status === 'proposal' && prevId) {
+                      rebindReviewTurn(
+                        prevId,
+                        edited.proposal.operationId,
+                        userId,
+                        edited.reply,
+                      );
+                    }
+                    return edited;
+                  }}
                   onDeliveryChange={review.setDelivery}
                   editError={review.editError}
                   testIDPrefix="voice-review"
