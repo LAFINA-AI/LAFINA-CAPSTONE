@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
+import android.util.Log
 import androidx.core.app.NotificationManagerCompat
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
@@ -54,9 +55,13 @@ class LafinaAlarmModule(private val reactContext: ReactApplicationContext) :
   fun reconcile(alarms: ReadableArray, promise: Promise) {
     try {
       val definitions = (0 until alarms.size()).mapNotNull { index ->
-        alarms.getMap(index)?.let { definitionFrom(it) }
+        val parsed = alarms.getMap(index)?.let { definitionFrom(it) }
+        if (parsed == null) {
+          Log.w("LafinaAlarm", "Skipping invalid alarm entry at index $index during reconcile.")
+        }
+        parsed
       }
-      if (definitions.size != alarms.size()) {
+      if (alarms.size() > 0 && definitions.isEmpty()) {
         promise.reject("ALARM_INVALID", "An alarm had invalid fields.")
         return
       }

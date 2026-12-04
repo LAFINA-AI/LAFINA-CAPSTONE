@@ -42,6 +42,13 @@ class AlarmRingingActivity : Activity() {
     }
   }
 
+  private val updatedReceiver = object : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+      waitingForKeyguardDismiss = false
+      bindRingingRequest()
+    }
+  }
+
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     setShowWhenLocked(true)
@@ -62,6 +69,8 @@ class AlarmRingingActivity : Activity() {
 
     ContextCompat.registerReceiver(
         this, stoppedReceiver, IntentFilter(LafinaAlarms.ACTION_STOPPED), ContextCompat.RECEIVER_NOT_EXPORTED)
+    ContextCompat.registerReceiver(
+        this, updatedReceiver, IntentFilter(LafinaAlarms.ACTION_UPDATED), ContextCompat.RECEIVER_NOT_EXPORTED)
 
     bindRingingRequest()
   }
@@ -234,6 +243,10 @@ class AlarmRingingActivity : Activity() {
     }
     try {
       unregisterReceiver(stoppedReceiver)
+    } catch (_: Exception) {
+    }
+    try {
+      unregisterReceiver(updatedReceiver)
     } catch (_: Exception) {
     }
     super.onDestroy()

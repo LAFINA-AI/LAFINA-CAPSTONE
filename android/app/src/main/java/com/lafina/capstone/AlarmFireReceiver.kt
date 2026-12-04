@@ -54,17 +54,10 @@ class AlarmFireReceiver : BroadcastReceiver() {
             vibrate = definition.vibrate,
             soundUri = definition.soundUri,
             isTest = false))
-    if (started) {
-      if (!isSnooze && !definition.isRepeating) {
-        synchronized(LafinaAlarms.LOCK) {
-          val registry = LafinaAlarms.registry(context)
-          val latest = registry.get(alarmId)
-          if (latest != null && latest.generation == generation && latest.enabled && !latest.isRepeating) {
-            registry.put(latest.copy(enabled = false, snoozeUntilMs = 0L))
-            LafinaAlarms.recordEvent(context, AlarmEvent(alarmId, AlarmEvent.ONE_SHOT_DONE, now, generation))
-          }
-        }
-      }
+    // Record FIRED even when Android forced the audible fallback notification path.
+    // One-shot alarms stay enabled while ringing/snoozed and are marked ONE_SHOT_DONE
+    // once dismissed, timed out, or replaced in LafinaAlarmService.
+    if (started || LafinaAlarmService.fallbackRinging?.alarmId == definition.id) {
       LafinaAlarms.recordEvent(context, AlarmEvent(alarmId, AlarmEvent.FIRED, now, generation))
     }
   }

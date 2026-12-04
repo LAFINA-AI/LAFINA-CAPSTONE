@@ -2,7 +2,11 @@ import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {DeviceEventEmitter, StyleSheet, View} from 'react-native';
 import {SafeAreaProvider} from 'react-native-safe-area-context';
 import {ThemeProvider, useTheme} from '../contexts/ThemeContext';
-import {db, initDatabase, userStore} from '../../storage';
+import {db, initDatabase, onAlarmsChanged, userStore} from '../../storage';
+import {
+  hasActiveAlarmLifecycle,
+  reconcileAlarms,
+} from '../../scheduler/alarmService';
 import {backendSelection} from '../../cloud/backendSelection';
 import {floatingAssistantNative} from '../../utils/floatingAssistantNative';
 import {QuickChatPanel} from './QuickChatPanel';
@@ -105,7 +109,7 @@ export const QuickChatRoot: React.FC = () => {
   useEffect(() => {
     mountedRef.current = true;
     // Mounting means the activity was just created and is coming to the front.
-    quickChatPresence.setOpen(true);
+    const unmountPresence = quickChatPresence.mountRoot();
     void resolve();
     // Reopened later: the student may have signed out or switched in between.
     let wasOpen = quickChatPresence.isOpen();
@@ -118,9 +122,23 @@ export const QuickChatRoot: React.FC = () => {
       mountedRef.current = false;
       resolveGenRef.current += 1;
       unsubscribe();
-      quickChatPresence.setOpen(false);
+      unmountPresence();
     };
   }, [resolve]);
+
+  // Keep native Android alarms booked if the student creates/edits/toggles an
+  // alarm in Quick Chat while MainActivity's alarm lifecycle is not mounted.
+  useEffect(() => {
+    if (phase.kind !== 'panel' || phase.state !== 'ready' || !phase.userId) {
+      return undefined;
+    }
+    const owner = phase.userId;
+    return onAlarmsChanged(changedOwner => {
+      if (changedOwner === owner && !hasActiveAlarmLifecycle(owner)) {
+        void reconcileAlarms(owner).catch(() => undefined);
+      }
+    });
+  }, [phase]);
 
   // Keep a downloaded app update only after storage initialized and the panel is ready.
   useEffect(() => {

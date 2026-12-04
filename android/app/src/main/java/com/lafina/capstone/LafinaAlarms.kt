@@ -26,6 +26,7 @@ object LafinaAlarms {
   const val ACTION_DISMISS = "com.lafina.capstone.ALARM_DISMISS"
   const val ACTION_SNOOZE = "com.lafina.capstone.ALARM_SNOOZE"
   const val ACTION_STOPPED = "com.lafina.capstone.ALARM_STOPPED"
+  const val ACTION_UPDATED = "com.lafina.capstone.ALARM_UPDATED"
   const val EXTRA_ALARM_ID = "alarmId"
   const val EXTRA_GENERATION = "generation"
   const val EXTRA_TRIGGER_AT = "triggerAt"
@@ -61,11 +62,16 @@ object LafinaAlarms {
   fun book(context: Context, definition: AlarmDefinition): Long? {
     cancelBookings(context, definition.id)
     val now = System.currentTimeMillis()
-    val regular = AlarmSchedule.nextTrigger(definition.copy(snoozeUntilMs = 0L), ZonedDateTime.now(zone()))
-        ?.toInstant()
-        ?.toEpochMilli()
-    regular?.let { setClock(context, fireIntent(context, definition.id, definition.generation, it, false), it) }
     val snooze = definition.snoozeUntilMs.takeIf { it > now }
+    val regular =
+        if (!definition.isRepeating && snooze != null) {
+          null
+        } else {
+          AlarmSchedule.nextTrigger(definition.copy(snoozeUntilMs = 0L), ZonedDateTime.now(zone()))
+              ?.toInstant()
+              ?.toEpochMilli()
+        }
+    regular?.let { setClock(context, fireIntent(context, definition.id, definition.generation, it, false), it) }
     snooze?.let { setClock(context, fireIntent(context, definition.id, definition.generation, it, true), it) }
     return listOfNotNull(regular, snooze).minOrNull()
   }

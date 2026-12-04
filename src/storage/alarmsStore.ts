@@ -1,5 +1,6 @@
 import {db} from './database';
 import type {DatabaseTransaction} from './database';
+import {isRealDate} from './eventTime';
 import {generateId} from '../utils';
 import {oneShotDateFor} from '../scheduler/alarmSchedule';
 
@@ -110,10 +111,7 @@ export const validateAlarmInput = (
   const days = input.repeatDays ?? 0;
   if (!Number.isInteger(days) || days < 0 || days > 127)
     return {ok: false, error: 'Invalid repeat days.'};
-  if (
-    input.oneShotDate != null &&
-    !/^\d{4}-\d{2}-\d{2}$/.test(input.oneShotDate)
-  )
+  if (input.oneShotDate != null && !isRealDate(input.oneShotDate))
     return {ok: false, error: 'Invalid alarm date.'};
   if ((input.label ?? '').trim().length > ALARM_LABEL_MAX)
     return {

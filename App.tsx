@@ -48,6 +48,7 @@ import {
   productTourStore,
   calendarVisibilityStore,
   importedBatchesStore,
+  presentationModeStore,
 } from './src/storage';
 import {CustomTabBar, TabType} from './src/ui/components/CustomTabBar';
 import {StorageRecoveryScreen} from './src/ui/screens/StorageRecoveryScreen';
@@ -60,6 +61,7 @@ import {MeetingsProvider} from './src/ui/contexts/MeetingsContext';
 import {useStorageRevision} from './src/ui/hooks/useStorageRevision';
 import {
   startAlarmLifecycle,
+  reconcileAlarms,
   rescheduleUserReminders,
   startReminderPoller,
   stopReminderPoller,
@@ -291,11 +293,15 @@ function AppContent({
   const navigateFromCall = useCallback(
     (target: CallNavigationTarget) => {
       if (target.ownerId !== userId) return;
-      setCallNavigation({...target, requestId: generateId('call-nav')});
-      setActiveTab(target.screen);
+      const normalized: CallNavigationTarget =
+        target.scheduleSection === 'alarms'
+          ? {...target, screen: 'notes', notesTab: 'alarms'}
+          : target;
+      setCallNavigation({...normalized, requestId: generateId('call-nav')});
+      setActiveTab(normalized.screen);
       setCallLafinaVisible(false);
       // A skill handoff (ADR-041) ends the call; other links keep it minimized.
-      setCallLafinaMinimized(!target.skill && isVoiceConversationActive());
+      setCallLafinaMinimized(!normalized.skill && isVoiceConversationActive());
     },
     [userId],
   );
@@ -337,6 +343,7 @@ function AppContent({
   const [callAction, setCallAction] = useState<NativeCallAction>('call');
   // Delivery identity captured when the call is admitted; every action is fenced by it.
   const [callGeneration, setCallGeneration] = useState<number | null>(null);
+  const [callJsFallback, setCallJsFallback] = useState(false);
   const callOwnerRef = useRef<string | null>(null);
   const previousUserRef = useRef<string | null>(null);
   const activeCallRequest = useRef<CallRequest | null>(null);
@@ -488,6 +495,7 @@ function AppContent({
       setCallTask(admission.task);
       setCallAction(admission.action);
       setCallGeneration(admission.generation);
+      setCallJsFallback(Boolean(incoming.jsFallback));
       setCallVisible(true);
       return true;
     },
@@ -518,6 +526,7 @@ function AppContent({
       callOwnerRef.current = null;
       setCallVisible(false);
       setCallGeneration(null);
+      setCallJsFallback(false);
       disconnectCall();
     }
     if (previous && !userId) {
@@ -598,9 +607,23 @@ function AppContent({
   // Alarm plan A4: the optional morning briefing after a dismissed alarm
   // (registered first, so the first event read finds it).
   useEffect(() => startMorningBriefing(), []);
-  useEffect(() => startAlarmLifecycle(userId ?? null), [userId]);
+  useEffect(() => {
+    if (!startupReady) return undefined;
+    return startAlarmLifecycle(userId ?? null);
+  }, [userId, startupReady]);
   useEffect(() => {
     if (userId) void syncAlertPreferencesToNative(userId);
+  }, [userId]);
+
+  // Keep native alarms and reminder registrations aligned whenever Presentation
+  // Mode swaps or restores the user's local tables via raw SQL.
+  useEffect(() => {
+    if (!userId) return undefined;
+    return presentationModeStore.subscribe(ownerId => {
+      if (ownerId !== userId) return;
+      void reconcileAlarms(userId);
+      void reconcileReminderDelivery(userId);
+    });
   }, [userId]);
 
   const presentCallRef = useRef(presentCall);
@@ -628,7 +651,9 @@ function AppContent({
       }
       if (cancelled) return;
       await rescheduleUserReminders(userId, !quickChatPresence.isOpen());
-      if (!cancelled) startReminderPoller(userId);
+      if (!cancelled && !quickChatPresence.isOpen()) {
+        startReminderPoller(userId);
+      }
     };
     void runStartup();
     return () => {
@@ -1203,6 +1228,7 @@ function AppContent({
             onRefresh={triggerRefresh}
             onCallLafina={openCallLafina}
             onOpenSkill={openSkillFromChat}
+            onNavigate={navigateFromCall}
             onOpenRequestHandled={finishOpenRequest}
             openRequest={
               callNavigation?.ownerId === userId &&
@@ -1364,6 +1390,7 @@ function AppContent({
       userId={userId}
       initialAction={callAction}
       deliveryGeneration={callGeneration}
+      jsFallback={callJsFallback}
       onClose={() => {
         const current = activeCallRequest.current;
         if (
@@ -1377,6 +1404,7 @@ function AppContent({
         activeCallRequest.current = null;
         callOwnerRef.current = null;
         setCallVisible(false);
+        setCallJsFallback(false);
         triggerRefresh();
       }}
     />

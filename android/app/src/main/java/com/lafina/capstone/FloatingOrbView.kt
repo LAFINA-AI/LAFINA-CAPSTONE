@@ -305,6 +305,11 @@ class FloatingOrbView(context: Context, private val listener: Listener) : View(c
 
   override fun onDetachedFromWindow() {
     sleep()
+    dragging = false
+    moved = false
+    removeCallbacks(longPressRunnable)
+    scaleX = 1f
+    scaleY = 1f
     lastFullscreen = null
     super.onDetachedFromWindow()
   }

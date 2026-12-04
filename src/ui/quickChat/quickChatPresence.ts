@@ -26,6 +26,7 @@ interface DeferredTask {
 
 let open = false;
 let panelShown = false;
+let activeRootToken = 0;
 let pendingNavigation: CallNavigationTarget | null = null;
 const listeners = new Set<Listener>();
 const deferred = new Set<DeferredTask>();
@@ -64,6 +65,21 @@ export const quickChatPresence = {
     // screen's own "active", or the background handler) does that work.
     if (!value) dropDeferred();
     notify();
+  },
+
+  /**
+   * Instance-fenced open/close for `QuickChatRoot`. If a new QuickChatRoot
+   * mounts before an older instance unmounts, the older cleanup cannot clear
+   * `open` out from under the newer instance.
+   */
+  mountRoot(): () => void {
+    const token = ++activeRootToken;
+    this.setOpen(true);
+    return () => {
+      if (activeRootToken === token) {
+        this.setOpen(false);
+      }
+    };
   },
 
   /** The panel finished its open animation; held work may run now. */
@@ -134,6 +150,7 @@ export const quickChatPresence = {
   resetForTests(): void {
     open = false;
     panelShown = false;
+    activeRootToken = 0;
     pendingNavigation = null;
     listeners.clear();
     dropDeferred();

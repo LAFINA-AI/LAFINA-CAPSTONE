@@ -507,6 +507,7 @@ class LafinaFloatingAssistantService : Service(), FloatingOrbView.Listener {
   }
 
   private fun removeOrb() {
+    dragActive = false
     snapAnimator?.cancel()
     snapAnimator = null
     removeTarget()

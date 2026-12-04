@@ -103,8 +103,13 @@ const boundedNativeAlarm = <T>(work: Promise<T>, what: string): Promise<T> =>
 
 let activeOwner: string | null = null;
 let lifecycleSeq = 0;
+let lifecycleActive = false;
 let pending: Promise<void> = Promise.resolve();
 const briefingListeners = new Set<(alarm: Alarm) => void>();
+
+/** True while `startAlarmLifecycle` is actively observing `userId`'s alarms. */
+export const hasActiveAlarmLifecycle = (userId: string): boolean =>
+  lifecycleActive && activeOwner === userId;
 
 /** Called when a wake-up alarm with a morning briefing was dismissed (A4). */
 export const onAlarmDismissedForBriefing = (
@@ -121,8 +126,14 @@ export const onAlarmDismissedForBriefing = (
  * stores each alarm's next ring for the screens. Serialized, so two quick
  * edits can't book out of order.
  */
-export const reconcileAlarms = (userId: string | null): Promise<void> => {
+export const reconcileAlarms = (
+  userId: string | null,
+  expectedSeq?: number,
+): Promise<void> => {
+  const isStale = () => expectedSeq !== undefined && expectedSeq !== lifecycleSeq;
+  if (isStale()) return Promise.resolve();
   const run = async (): Promise<void> => {
+    if (isStale()) return;
     const alarms = userId ? alarmsStore.list(userId) : [];
     const module = native();
     if (!module) {
@@ -142,6 +153,7 @@ export const reconcileAlarms = (userId: string | null): Promise<void> => {
         Promise.resolve(module.reconcile(alarms.map(toNative))),
         'Alarm reconcile',
       );
+      if (isStale()) return;
       const existingById = new Map(alarms.map(a => [a.id, a.nextTriggerAt]));
       db.transactionSync(tx => {
         for (const entry of booked) {
@@ -168,7 +180,10 @@ export const reconcileAlarms = (userId: string | null): Promise<void> => {
 export const syncAlarmEvents = async (
   userId: string | null,
   now: number = Date.now(),
+  expectedSeq?: number,
 ): Promise<AlarmNativeEvent[]> => {
+  const isStale = () => expectedSeq !== undefined && expectedSeq !== lifecycleSeq;
+  if (isStale()) return [];
   const module = native();
   if (!module) return [];
   let events: AlarmNativeEvent[] = [];
@@ -198,6 +213,7 @@ export const syncAlarmEvents = async (
         // A wake-up briefing only soon after the student dismissed the alarm
         // (long enough to unlock the phone, never hours later).
         if (
+          !isStale() &&
           userId &&
           event.kind === 'dismissed' &&
           now - atMs >= -60_000 &&
@@ -209,16 +225,18 @@ export const syncAlarmEvents = async (
       }
     });
   }
-  for (const alarm of dismissedBriefings) {
-    for (const listener of Array.from(briefingListeners)) {
-      try {
-        listener(alarm);
-      } catch (error) {
-        console.warn('[alarmService] Briefing listener failed:', error);
+  if (!isStale()) {
+    for (const alarm of dismissedBriefings) {
+      for (const listener of Array.from(briefingListeners)) {
+        try {
+          listener(alarm);
+        } catch (error) {
+          console.warn('[alarmService] Briefing listener failed:', error);
+        }
       }
     }
+    if (changed) await reconcileAlarms(userId, expectedSeq);
   }
-  if (changed) await reconcileAlarms(userId);
   return events;
 };
 
@@ -294,21 +312,24 @@ export const nextAlarm = (
 export const startAlarmLifecycle = (userId: string | null): (() => void) => {
   const seq = ++lifecycleSeq;
   activeOwner = userId;
+  lifecycleActive = true;
   // Alarm plan A4: old "Alarm" reminders become real alarms (idempotent).
   if (userId) migrateAlarmReminders(userId);
-  void syncAlarmEvents(userId)
-    .then(() => (seq === lifecycleSeq ? reconcileAlarms(userId) : undefined))
+  void syncAlarmEvents(userId, undefined, seq)
+    .then(() =>
+      seq === lifecycleSeq ? reconcileAlarms(userId, seq) : undefined,
+    )
     .catch(() => undefined);
   const unsubscribeStore = onAlarmsChanged(changedOwner => {
     if (seq === lifecycleSeq && changedOwner === activeOwner) {
-      void reconcileAlarms(activeOwner).catch(() => undefined);
+      void reconcileAlarms(activeOwner, seq).catch(() => undefined);
     }
   });
   const subscription = AppState.addEventListener('change', state => {
     if (seq === lifecycleSeq && state === 'active') {
-      void syncAlarmEvents(activeOwner)
+      void syncAlarmEvents(activeOwner, undefined, seq)
         .then(() =>
-          seq === lifecycleSeq ? reconcileAlarms(activeOwner) : undefined,
+          seq === lifecycleSeq ? reconcileAlarms(activeOwner, seq) : undefined,
         )
         .catch(() => undefined);
     }
@@ -317,6 +338,7 @@ export const startAlarmLifecycle = (userId: string | null): (() => void) => {
     if (seq === lifecycleSeq) {
       lifecycleSeq += 1;
       activeOwner = null;
+      lifecycleActive = false;
     }
     unsubscribeStore();
     subscription.remove();

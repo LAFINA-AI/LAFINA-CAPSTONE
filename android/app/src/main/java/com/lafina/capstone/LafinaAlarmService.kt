@@ -120,6 +120,14 @@ class LafinaAlarmService : Service() {
             1,
             Intent(context, AlarmFireReceiver::class.java).setAction(LafinaAlarms.ACTION_DISMISS),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val snooze = PendingIntent.getBroadcast(
+            context,
+            2,
+            Intent(context, AlarmFireReceiver::class.java).setAction(LafinaAlarms.ACTION_SNOOZE),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val snoozeMinutes =
+            if (request.isTest) null
+            else synchronized(LafinaAlarms.LOCK) { LafinaAlarms.registry(context).get(request.alarmId)?.snoozeMinutes }
         val notification = NotificationCompat.Builder(context, CHANNEL_FALLBACK_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(request.label)
@@ -131,9 +139,28 @@ class LafinaAlarmService : Service() {
             .setContentIntent(fullScreen)
             .setAutoCancel(true)
             .addAction(0, "Dismiss", dismiss)
+            .apply {
+              if (snoozeMinutes != null) addAction(0, "Snooze $snoozeMinutes min", snooze)
+            }
             .build()
         NotificationManagerCompat.from(context).notify(NOTIFICATION_ID, notification)
       } catch (_: Exception) {
+      }
+    }
+
+    private fun markOneShotFinishedIfNeeded(
+        context: Context,
+        alarmId: String,
+        generation: Long,
+        now: Long,
+    ) {
+      synchronized(LafinaAlarms.LOCK) {
+        val registry = LafinaAlarms.registry(context)
+        val latest = registry.get(alarmId)
+        if (latest != null && latest.generation == generation && !latest.isRepeating) {
+          registry.put(latest.copy(enabled = false, snoozeUntilMs = 0L))
+          LafinaAlarms.recordEvent(context, AlarmEvent(alarmId, AlarmEvent.ONE_SHOT_DONE, now, generation))
+        }
       }
     }
 
@@ -156,6 +183,8 @@ class LafinaAlarmService : Service() {
                 LafinaAlarms.bookSnooze(context, current, until)
               }
             }
+          } else {
+            markOneShotFinishedIfNeeded(context, fallback.alarmId, fallback.generation, now)
           }
           LafinaAlarms.recordEvent(context, AlarmEvent(fallback.alarmId, kind, now, fallback.generation))
         }
@@ -229,15 +258,24 @@ class LafinaAlarmService : Service() {
         soundUri = intent.getStringExtra(EXTRA_SOUND),
         isTest = intent.getBooleanExtra(LafinaAlarms.EXTRA_IS_TEST, false))
     // A second alarm while one rings replaces it; the first counts as timed out.
+    val replacedPrevious = ringing != null
     ringing?.let { previous ->
       if (!previous.isTest) {
+        val now = System.currentTimeMillis()
+        markOneShotFinishedIfNeeded(this, previous.alarmId, previous.generation, now)
         LafinaAlarms.recordEvent(
-            this, AlarmEvent(previous.alarmId, AlarmEvent.TIMED_OUT, System.currentTimeMillis(), previous.generation))
+            this, AlarmEvent(previous.alarmId, AlarmEvent.TIMED_OUT, now, previous.generation))
       }
       stopSound()
     }
     fallbackRinging = null
     ringing = request
+    if (replacedPrevious) {
+      try {
+        sendBroadcast(Intent(LafinaAlarms.ACTION_UPDATED).setPackage(packageName))
+      } catch (_: Exception) {
+      }
+    }
     createChannel(this)
     val notification = buildNotification(request)
     try {
@@ -488,6 +526,8 @@ class LafinaAlarmService : Service() {
             LafinaAlarms.bookSnooze(this, current, until)
           }
         }
+      } else {
+        markOneShotFinishedIfNeeded(this, request.alarmId, request.generation, now)
       }
       LafinaAlarms.recordEvent(this, AlarmEvent(request.alarmId, kind, now, request.generation))
     }

@@ -46,10 +46,7 @@ internal object FocusTimer {
     prefs(c).edit().remove("deadline").commit()
     restoreSilence(c)
   }
-  @Synchronized fun schedule(c: Context, owner: String, deadline: Long, focus: Boolean, silence: Boolean): Boolean {
-    cancel(c)
-    val p = prefs(c)
-    p.edit().putLong("deadline", deadline).putString("owner", owner).putBoolean("focus", focus).commit()
+  @Synchronized private fun bookAlarm(c: Context, deadline: Long): Boolean {
     val am = c.getSystemService(AlarmManager::class.java)
     var exact = Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms()
     if (exact) {
@@ -62,11 +59,18 @@ internal object FocusTimer {
     } else {
       am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, deadline, pending(c))
     }
+    return exact
+  }
+  @Synchronized fun schedule(c: Context, owner: String, deadline: Long, focus: Boolean, silence: Boolean): Boolean {
+    cancel(c)
+    val p = prefs(c)
+    p.edit().putLong("deadline", deadline).putString("owner", owner).putBoolean("focus", focus).commit()
+    val exact = bookAlarm(c, deadline)
     val nm = c.getSystemService(NotificationManager::class.java)
     if (silence && focus && nm.isNotificationPolicyAccessGranted) {
       p.edit().putInt("previousFilter", nm.currentInterruptionFilter).putBoolean("silencing", true).commit()
       try { nm.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_ALARMS) }
-      catch (error: Exception) { restoreSilence(c); throw error }
+      catch (error: Exception) { cancel(c); throw error }
     }
     return exact
   }
@@ -75,11 +79,9 @@ internal object FocusTimer {
     val deadline = p.getLong("deadline", 0)
     if (deadline == 0L) return
     if (System.currentTimeMillis() + 500 < deadline) {
-      // Reboot, clock change, or a stale broadcast: book the current deadline.
-      val owner = p.getString("owner", "") ?: ""
-      val focus = p.getBoolean("focus", true)
-      val silence = p.getBoolean("silencing", false)
-      schedule(c, owner, deadline, focus, silence)
+      // Reboot, clock change, or a stale broadcast: rebook only the AlarmManager
+      // trigger without touching DND state or overwriting previousFilter.
+      bookAlarm(c, deadline)
       return
     }
     val focus = p.getBoolean("focus", true)

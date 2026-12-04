@@ -448,25 +448,29 @@ export const QuickChatPanel: React.FC<QuickChatPanelProps> = ({
         ) : null}
 
         {state === 'ready' && userId ? (
-          <View style={styles.body}>
+          <>
             {historyOpen ? (
-              <QuickChatHistoryView
-                userId={userId}
-                activeSessionId={activeSessionId}
-                onSelectSession={handleSelectHistorySession}
-                onStartNewChat={handleStartNewChatFromHistory}
-                onOpenAppChat={handleOpenAppChat}
-              />
-            ) : (
+              <View style={styles.body}>
+                <QuickChatHistoryView
+                  userId={userId}
+                  activeSessionId={activeSessionId}
+                  onSelectSession={handleSelectHistorySession}
+                  onStartNewChat={handleStartNewChatFromHistory}
+                  onOpenAppChat={handleOpenAppChat}
+                />
+              </View>
+            ) : null}
+            <View style={[styles.body, historyOpen && styles.hidden]}>
               <QuickChatConversation
                 userId={userId}
                 onlineMode={onlineOn}
                 onCardOpenChange={setCardOpen}
                 clearSignal={clearSignal}
+                activeSessionId={activeSessionId}
                 onHasContentChange={setHasConversationContent}
               />
-            )}
-          </View>
+            </View>
+          </>
         ) : (
           <View
             style={styles.body}
@@ -558,6 +562,7 @@ const styles = StyleSheet.create({
     opacity: 0.35,
   },
   body: {padding: Spacing.lg, flexShrink: 1},
+  hidden: {display: 'none'},
   hint: {
     fontFamily: Fonts.body,
     fontSize: FontSize.body,
