@@ -14,6 +14,7 @@ import android.media.Ringtone
 import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -135,6 +136,8 @@ class LafinaReminderModule(private val reactContext: ReactApplicationContext) :
   fun listDeliveryRegistrations(promise: Promise) {
     try {
       val result = Arguments.createArray()
+      val alarmManager = reactContext.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+      val exactAllowed = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || alarmManager.canScheduleExactAlarms()
       synchronized(DELIVERY_LOCK) {
         ensureLegacyCutover(reactContext)
         for (registration in registry(reactContext).list()) {
@@ -145,6 +148,7 @@ class LafinaReminderModule(private val reactContext: ReactApplicationContext) :
             putDouble("triggerAtMs", registration.triggerAtMs.toDouble())
             putString("style", registration.style)
             putBoolean("armed", isRegistrationArmed(reactContext, registration))
+            putBoolean("exact", exactAllowed)
           })
         }
       }
@@ -664,11 +668,29 @@ class LafinaReminderModule(private val reactContext: ReactApplicationContext) :
       val canScheduleExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || alarmManager.canScheduleExactAlarms()
       val pendingIntent = triggerPendingIntent(context, registration)
       if (canScheduleExact) {
-        alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, registration.triggerAtMs, pendingIntent)
+        try {
+          if (!registration.notifyOnly) {
+            // Call-style reminders use setAlarmClock (exempt from Android Doze
+            // 9-minute throttling and OEM background deferral, matching LafinaAlarms).
+            val showIntent = callActivityPendingIntent(context, registration, ACTION_CALL)
+            alarmManager.setAlarmClock(
+                AlarmManager.AlarmClockInfo(registration.triggerAtMs, showIntent),
+                pendingIntent)
+          } else {
+            alarmManager.setExactAndAllowWhileIdle(
+                AlarmManager.RTC_WAKEUP,
+                registration.triggerAtMs,
+                pendingIntent)
+          }
+          return true
+        } catch (_: SecurityException) {
+          alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, registration.triggerAtMs, pendingIntent)
+          return false
+        }
       } else {
         alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, registration.triggerAtMs, pendingIntent)
       }
-      return canScheduleExact
+      return false
     }
 
     fun cancelScheduledAlarm(context: Context, reminderId: String, removePersisted: Boolean) {
@@ -723,7 +745,11 @@ class LafinaReminderModule(private val reactContext: ReactApplicationContext) :
             registry(context).receipt("expired_pending_call", identity)
             continue
           }
-          scheduleCallDeadline(context, identity, at)
+          scheduleCallDeadline(
+              context,
+              identity,
+              at,
+              useAlarmClock = row.optString("action") == "timeout")
         }
       }
     }
@@ -811,7 +837,19 @@ class LafinaReminderModule(private val reactContext: ReactApplicationContext) :
       }
     }
 
+    /** Brief CPU wake lock so Doze cannot re-suspend before the full-screen call launches. */
+    private fun holdBriefTriggerWakeLock(context: Context) {
+      try {
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+        val lock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "lafina:reminder-trigger")
+        lock.setReferenceCounted(false)
+        lock.acquire(8_000L)
+      } catch (_: Exception) {
+      }
+    }
+
     private fun showIncomingCall(context: Context, registration: DeliveryRegistration) {
+      holdBriefTriggerWakeLock(context)
       if (registration.notifyOnly) {
         showReminderNotification(context, registration)
         return
@@ -1128,11 +1166,32 @@ class LafinaReminderModule(private val reactContext: ReactApplicationContext) :
       }
     }
 
-    private fun scheduleCallDeadline(context: Context, identity: DeliveryIdentity, at: Long) {
+    private fun scheduleCallDeadline(
+        context: Context,
+        identity: DeliveryIdentity,
+        at: Long,
+        useAlarmClock: Boolean = false
+    ) {
       val intent = PendingIntent.getBroadcast(context, 7304, deadlineIntent(context, identity), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
       val alarms = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-      try { alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, intent) }
-      catch (_: SecurityException) { alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, intent) }
+      val canScheduleExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || alarms.canScheduleExactAlarms()
+      if (canScheduleExact) {
+        try {
+          if (useAlarmClock) {
+            val showIntent = PendingIntent.getActivity(
+                context,
+                IDENTITY_REQUEST_CODE,
+                mainCallIntent(context, identity, "", ACTION_CALL),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            alarms.setAlarmClock(AlarmManager.AlarmClockInfo(at, showIntent), intent)
+          } else {
+            alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, intent)
+          }
+          return
+        } catch (_: SecurityException) {
+        }
+      }
+      alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, intent)
     }
 
     fun handleCallDeadline(context: Context, intent: Intent) = synchronized(DELIVERY_LOCK) {
@@ -1154,7 +1213,7 @@ class LafinaReminderModule(private val reactContext: ReactApplicationContext) :
         if (row.optBoolean("exhausted")) return@synchronized
         val retryAtMs = row.optLong("retryAtMs")
         if (retryAtMs > now) {
-          scheduleCallDeadline(context, identity, retryAtMs)
+          scheduleCallDeadline(context, identity, retryAtMs, useAlarmClock = true)
           return@synchronized
         }
         if (retryAtMs <= now - DeliveryContract.LATE_GRACE_MS) {
@@ -1184,7 +1243,7 @@ class LafinaReminderModule(private val reactContext: ReactApplicationContext) :
       row.put("action", "timeout").put("timeoutCount", count).put("retryAtMs", retryAt).put("exhausted", exhausted)
       pending.put(row)
       registry(context).receipt("call_timeout", identity)
-      if (!exhausted) scheduleCallDeadline(context, identity, retryAt)
+      if (!exhausted) scheduleCallDeadline(context, identity, retryAt, useAlarmClock = true)
     }
 
     private fun triggerIntent(context: Context, identity: DeliveryIdentity): Intent =

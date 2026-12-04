@@ -15,6 +15,8 @@ export interface CallRequest {
   generation?: number | null;
   timeoutCount?: number;
   retryAtMs?: number;
+  /** True when dispatched by the foreground JS poller (no native call notification playing). */
+  jsFallback?: boolean;
 }
 
 export type CallRejection =

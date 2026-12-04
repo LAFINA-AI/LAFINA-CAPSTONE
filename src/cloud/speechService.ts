@@ -35,13 +35,14 @@ interface TtsApiResponse {
 
 const waitForPreparation = async (
   preparation: Promise<string | null>,
+  timeoutMs: number = PLAYBACK_REQUEST_TIMEOUT_MS,
 ): Promise<string | null | undefined> =>
   new Promise(resolve => {
     let settled = false;
     const timeoutId = setTimeout(() => {
       settled = true;
       resolve(undefined);
-    }, PLAYBACK_REQUEST_TIMEOUT_MS);
+    }, timeoutMs);
 
     void preparation
       .then(path => {
@@ -185,8 +186,12 @@ export const createCallSpeechProvider = (
      * 'standard' for its most expressive one.
      */
     latency?: 'low' | 'standard';
+    /** Max ms to wait for online speech playback before falling back to local TTS. */
+    playbackTimeoutMs?: number;
   } = {},
 ): CallSpeechProvider => {
+  const playbackTimeoutMs =
+    providerOptions.playbackTimeoutMs ?? PLAYBACK_REQUEST_TIMEOUT_MS;
   const latency =
     providerOptions.latency ??
     (isProviderTestingEnabled() ? 'low' : 'standard');
@@ -676,7 +681,10 @@ export const createCallSpeechProvider = (
     if (!preparedPath) {
       const preparation = preparations.get(cacheKey);
       if (preparation) {
-        const preparedResult = await waitForPreparation(preparation);
+        const preparedResult = await waitForPreparation(
+          preparation,
+          playbackTimeoutMs,
+        );
         if (!stillOwner() || !voiceStillCurrent(voiceId)) {
           return {source: 'cancelled'};
         }
@@ -709,7 +717,7 @@ export const createCallSpeechProvider = (
       audioPath = await requestElevenLabsAudio(
         normalizedText,
         controller,
-        PLAYBACK_REQUEST_TIMEOUT_MS,
+        playbackTimeoutMs,
         voiceId,
         outcome,
       );

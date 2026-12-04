@@ -339,7 +339,12 @@ export const shouldDispatchInJs = (
   if (!isNativeReminderDeliveryAvailable()) return true;
   // Conservative: if native state cannot be read, native stays the engine.
   if (liveRegistrations === 'unreadable') return false;
-  if (liveRegistrations && liveRegistrations.has(reminderId)) return false;
+  if (liveRegistrations && liveRegistrations.has(reminderId)) {
+    // When Android lacked exact-alarm permission, native holds only an inexact
+    // alarm that can fire 10–15+ min late. Let the foreground poller claim and
+    // dispatch it on time (claimForegroundRing guarantees no double ring).
+    return liveRegistrations.get(reminderId)?.exact === false;
+  }
   let job: DeliveryJob | null = null;
   try {
     job = deliveryStore.get(reminderId);

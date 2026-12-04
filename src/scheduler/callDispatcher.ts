@@ -392,7 +392,7 @@ const processCallTranscript = async (
 
 async function startAutomaticAttempt(
   session: CallDispatcherSession,
-  prompt: string,
+  prompt: string | null,
   cachedPath?: string | null,
 ): Promise<void> {
   if (!isCurrentSession(session) || !session.voiceEnabled) return;
@@ -407,12 +407,14 @@ async function startAutomaticAttempt(
   }
 
   // 1. Play prompt announcement and wait for it to finish playing
-  try {
-    publishCallState('speaking', prompt);
-    const provider = session.speechProvider || defaultCallSpeechProvider;
-    await provider.speakText(prompt, {fallbackAudioPath: cachedPath});
-  } catch (error) {
-    console.error('[CallDispatcher] TTS playback failed:', error);
+  if (prompt !== null) {
+    try {
+      publishCallState('speaking', prompt);
+      const provider = session.speechProvider || defaultCallSpeechProvider;
+      await provider.speakText(prompt, {fallbackAudioPath: cachedPath});
+    } catch (error) {
+      console.error('[CallDispatcher] TTS playback failed:', error);
+    }
   }
 
   // A button already settled the call while the prompt was playing: do not
@@ -427,6 +429,8 @@ async function startAutomaticAttempt(
       mode: 'automatic',
       bargeIn: false,
       context: 'reminder_call',
+      // Ignore brief room echo from the tail of LAFINA's spoken prompt.
+      ...(prompt !== null ? {leadInIgnoreMs: 350} : {}),
     });
   } catch (error) {
     session.voiceEnabled = false;
@@ -633,10 +637,24 @@ export const answerCall = async (
     try {
       await startActiveCallSession(reminder.task);
     } catch (error) {
-      console.error('[CallDispatcher] Active-call service failed:', error);
-      voiceEnabled = false;
-      session.voiceEnabled = false;
-      session.externalVoice = false;
+      const code = (error as {code?: unknown} | null)?.code;
+      if (code === 'PERMISSION_DENIED') {
+        console.error(
+          '[CallDispatcher] Active-call service permission denied:',
+          error,
+        );
+        voiceEnabled = false;
+        session.voiceEnabled = false;
+        session.externalVoice = false;
+      } else {
+        // Android 14+ can reject a microphone foreground service when launched
+        // from a notification or lock-screen intent even while the foreground
+        // activity holds RECORD_AUDIO. Keep foreground voice enabled.
+        console.warn(
+          '[CallDispatcher] Active-call service unavailable; continuing with foreground voice:',
+          error,
+        );
+      }
     }
   }
   if (!isCurrentSession(session)) {
@@ -736,6 +754,34 @@ export const resumeOfflineCall = (
     session,
     'Offline voice is ready. Choose one of the two responses shown on screen.',
   );
+  return true;
+};
+
+/**
+ * Restarts offline voice capture on an active answered reminder call after a
+ * transient mic busy/audio failure or pause (user-triggered "Tap to speak").
+ */
+export const retryOfflineVoice = (
+  reminderId: string,
+  userId: string,
+): boolean => {
+  const session = activeSession;
+  if (
+    !session ||
+    session.reminderId !== reminderId ||
+    session.userId !== userId ||
+    session.isResolving ||
+    session.externalVoice ||
+    session.buttonsOnly ||
+    activeCallCapture?.session === session ||
+    session.state === 'listening' ||
+    session.state === 'processing'
+  ) {
+    return false;
+  }
+  session.voiceEnabled = true;
+  session.retryCount = 0;
+  void startAutomaticAttempt(session, null);
   return true;
 };
 

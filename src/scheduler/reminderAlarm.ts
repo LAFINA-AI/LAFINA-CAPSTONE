@@ -37,6 +37,8 @@ export interface NativeDeliveryRegistration {
   triggerAtMs: number;
   /** False when the registry entry exists but Android no longer holds the alarm. */
   armed: boolean;
+  /** False when Android lacked exact-alarm access and booked only an inexact alarm. */
+  exact?: boolean;
   /** Native delivery style ('call' | 'notify') when reported by updated builds. */
   style?: ReminderDeliveryStyle;
 }
@@ -101,6 +103,8 @@ interface LafinaReminderNativeModule {
   openExactAlarmSettings: () => Promise<boolean>;
   openFullScreenIntentSettings: () => Promise<boolean>;
   openNotificationSettings?: () => Promise<boolean>;
+  startRingtone?: () => Promise<boolean>;
+  stopRingtone?: () => Promise<boolean>;
   setAlertPreferences?: (options: Record<string, unknown>) => Promise<boolean>;
   getActiveNotificationChannelId?: (kind: 'notify' | 'call') => Promise<string>;
   listDeliveryRegistrations?: () => Promise<NativeDeliveryRegistration[]>;
@@ -282,6 +286,26 @@ export const silenceNativeIncomingCall = async (
     }
   } catch {
     // Non-fatal: ringtone will still stop when finishNativeIncomingCall runs.
+  }
+};
+
+export const startNativeRingtone = async (): Promise<void> => {
+  const module = getNativeModule();
+  if (!module?.startRingtone) return;
+  try {
+    await module.startRingtone();
+  } catch {
+    // Non-fatal: vibration and screen UI continue.
+  }
+};
+
+export const stopNativeRingtone = async (): Promise<void> => {
+  const module = getNativeModule();
+  if (!module?.stopRingtone) return;
+  try {
+    await module.stopRingtone();
+  } catch {
+    // Non-fatal.
   }
 };
 

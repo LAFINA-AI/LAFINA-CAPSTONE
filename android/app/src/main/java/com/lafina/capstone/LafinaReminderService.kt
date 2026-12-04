@@ -47,7 +47,11 @@ class LafinaReminderService : Service() {
       synchronized(START_LOCK) {
         if (token >= 0L && pendingStarts > 0) pendingStarts -= 1
         if (token < 0L || token == startSequence) {
-          val code = if (error is SecurityException) "PERMISSION_DENIED" else "SERVICE_START_FAILED"
+          val hasMicPermission = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.RECORD_AUDIO,
+          ) == PackageManager.PERMISSION_GRANTED
+          val code = if (error is SecurityException && !hasMicPermission) "PERMISSION_DENIED" else "SERVICE_START_FAILED"
           startPromise?.reject(code, "Microphone service could not start.", error)
           startPromise = null
         }

@@ -636,7 +636,18 @@ class LafinaVoiceConversationModule(private val reactContext: ReactApplicationCo
       }
       .build()
     owner.focusRequest = request
-    if (manager.requestAudioFocus(request) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+    var focusResult = manager.requestAudioFocus(request)
+    if (focusResult != AudioManager.AUDIOFOCUS_REQUEST_GRANTED && !owner.ended.get()) {
+      // Opening-line TTS or ringtone may still be abandoning audio focus; retry once briefly.
+      try {
+        Thread.sleep(250)
+      } catch (_: InterruptedException) {
+      }
+      if (!owner.ended.get()) {
+        focusResult = manager.requestAudioFocus(request)
+      }
+    }
+    if (focusResult != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
       // For example during a phone call: do not talk over it.
       owner.focusRequest = null
       throw AudioFocusDeniedException()

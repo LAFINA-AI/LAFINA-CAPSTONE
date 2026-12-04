@@ -55,6 +55,8 @@ interface CallAnsweredViewProps {
   reviewCard?: React.ReactNode;
   /** Epoch ms when the call was answered (keeps timer continuous across fallback). */
   answeredAtMs?: number | null;
+  /** User-triggered restart of offline voice capture after a pause or transient mic error. */
+  onRetryVoice?: () => void;
 }
 
 /** Other snooze lengths offered next to the student's default. */
@@ -133,6 +135,7 @@ export const CallAnsweredView: React.FC<CallAnsweredViewProps> = ({
   pendingAction = null,
   reviewCard,
   answeredAtMs,
+  onRetryVoice,
 }) => {
   const {colors, isModern, modernPalette, modernShadows} = useTheme();
   const initialStart = answeredAtMs ?? Date.now();
@@ -331,6 +334,25 @@ export const CallAnsweredView: React.FC<CallAnsweredViewProps> = ({
         <Text style={[styles.statusLabel, {color: colors.textSecondary}]}>
           Say “acknowledge” or “snooze”, or use the buttons
         </Text>
+        {controlsEnabled && onRetryVoice ? (
+          <TouchableOpacity
+            activeOpacity={0.8}
+            onPress={onRetryVoice}
+            style={[
+              styles.retryVoiceButton,
+              {backgroundColor: softSurface, borderColor: accent},
+            ]}
+            accessibilityRole="button"
+            accessibilityLabel="Tap to speak"
+            accessibilityHint="Starts offline voice listening for your reminder response."
+            testID="reminder-call-retry-voice"
+          >
+            <Mic size={16} color={accent} />
+            <Text style={[styles.retryVoiceText, {color: accent}]}>
+              Tap to speak
+            </Text>
+          </TouchableOpacity>
+        ) : null}
       </View>
     );
   };
@@ -733,6 +755,23 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: '600',
     textAlign: 'center',
+  },
+  retryVoiceButton: {
+    marginTop: 4,
+    minHeight: 40,
+    borderRadius: 999,
+    borderWidth: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+  },
+  retryVoiceText: {
+    fontFamily: Fonts.body,
+    fontSize: 13,
+    fontWeight: '700',
   },
   cardDivider: {
     width: '100%',

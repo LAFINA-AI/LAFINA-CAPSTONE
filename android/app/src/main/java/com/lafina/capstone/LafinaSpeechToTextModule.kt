@@ -1019,7 +1019,7 @@ class LafinaSpeechToTextModule(private val reactContext: ReactApplicationContext
     private const val MAIN_WAIT_FOR_SPEECH_SECONDS = 12
     private const val REMINDER_WAIT_FOR_SPEECH_SECONDS = 20
     private const val MAX_UTTERANCE_SECONDS = 15
-    private const val CALL_COMMAND_LIMIT_SECONDS = 4
+    private const val CALL_COMMAND_LIMIT_SECONDS = 7
     private const val MAX_CONSECUTIVE_ZERO_READS = 100
     private const val MANUAL_CAPTURE_LIMIT_SECONDS = 30
     private const val MAIN_SILENCE_AFTER_SPEECH_MS = 1_000

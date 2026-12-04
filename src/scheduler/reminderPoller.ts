@@ -155,6 +155,7 @@ const runReminderPoll = async (userId: string, seq: number): Promise<void> => {
           audioPath: reminder.preCastAudioPath,
           ownerId: reminder.userId,
           generation: job?.generation,
+          jsFallback: true,
         });
       }
     }

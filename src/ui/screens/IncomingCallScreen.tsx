@@ -8,9 +8,14 @@ import {
   downgradeExternalVoiceToButtons,
   isExternalVoiceDowngraded,
   ownsCallCapture,
+  retryOfflineVoice,
 } from '../../scheduler/callDispatcher';
 import {deliveryStore} from '../../storage/deliveryStore';
-import {silenceNativeIncomingCall} from '../../scheduler/reminderAlarm';
+import {
+  silenceNativeIncomingCall,
+  startNativeRingtone,
+  stopNativeRingtone,
+} from '../../scheduler/reminderAlarm';
 import {stopSpeechPlayback} from '../../ai/tts/ttsService';
 import {cloudClient} from '../../cloud/cloudClient';
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
@@ -105,6 +110,8 @@ interface IncomingCallScreenProps {
   initialAction?: NativeCallAction;
   /** Delivery generation captured at admission; Answer/Decline act only on it. */
   deliveryGeneration?: number | null;
+  /** True when triggered by the foreground JS poller (no native ringtone notification). */
+  jsFallback?: boolean;
 }
 
 const SPOKEN_CONFIRM_RE =
@@ -230,6 +237,7 @@ export const IncomingCallScreen: React.FC<IncomingCallScreenProps> = ({
   onClose,
   initialAction = 'call',
   deliveryGeneration = null,
+  jsFallback = false,
 }) => {
   const {isDarkMode, colors, isModern, modernPalette, modernShadows} =
     useTheme();
@@ -448,10 +456,13 @@ export const IncomingCallScreen: React.FC<IncomingCallScreenProps> = ({
       let ringing = true;
       // The online voice reads the reminder only when this call goes online;
       // an offline call never sends the reminder text anywhere.
+      // Cap playback wait at 5s so a slow network falls back promptly to local
+      // TTS instead of stalling the opening line for 17s before the mic opens.
       const speechProvider = createCallSpeechProvider(userId, {
         isOnlineMode: () =>
           !onlineFailedRef.current &&
           expectsOnlineCall(userId, alertPrefsRef.current.callAnswerMode),
+        playbackTimeoutMs: 5_000,
       });
       speechProviderRef.current = speechProvider;
       const prepare = (asOnline: boolean): void => {
@@ -515,6 +526,9 @@ export const IncomingCallScreen: React.FC<IncomingCallScreenProps> = ({
     let animLoop: Animated.CompositeAnimation | null = null;
 
     if (visible && callState === 'ringing') {
+      if (jsFallback) {
+        void startNativeRingtone().catch(() => undefined);
+      }
       const vibPattern = callVibrationArray(
         alertPrefs.callVibrate,
         alertPrefs.callVibrationPattern,
@@ -540,17 +554,24 @@ export const IncomingCallScreen: React.FC<IncomingCallScreenProps> = ({
       );
       animLoop.start();
     } else {
+      if (jsFallback) {
+        void stopNativeRingtone().catch(() => undefined);
+      }
       Vibration.cancel();
       ringAnim.setValue(1);
     }
 
     return () => {
+      if (jsFallback) {
+        void stopNativeRingtone().catch(() => undefined);
+      }
       Vibration.cancel();
       animLoop?.stop();
     };
   }, [
     visible,
     callState,
+    jsFallback,
     ringAnim,
     alertPrefs.callVibrate,
     alertPrefs.callVibrationPattern,
@@ -767,7 +788,7 @@ export const IncomingCallScreen: React.FC<IncomingCallScreenProps> = ({
         const sub = AppState.addEventListener('change', next => {
           if (next === 'active') finish();
         });
-        const timer = setTimeout(finish, 300);
+        const timer = setTimeout(finish, 2000);
       });
     }
     if (attempt !== attemptRef.current || closingRef.current) return;
@@ -859,6 +880,17 @@ export const IncomingCallScreen: React.FC<IncomingCallScreenProps> = ({
         );
       }
     } finally {
+      // Give Android AudioManager a brief settle window to release TTS audio
+      // focus before the online voice transport claims VOICE_COMMUNICATION.
+      if (
+        goOnline &&
+        !onlineFailedRef.current &&
+        !closingRef.current &&
+        attempt === attemptRef.current &&
+        process.env.NODE_ENV !== 'test'
+      ) {
+        await new Promise<void>(resolve => setTimeout(resolve, 220));
+      }
       // The reminder has been read (or the answer failed): audio may open.
       releaseGreetingGate();
       if (attempt === attemptRef.current) {
@@ -1439,15 +1471,15 @@ export const IncomingCallScreen: React.FC<IncomingCallScreenProps> = ({
           : rawMessage;
       const noMicrophone =
         snapshot.failure?.kind === 'mic_denied' ||
-        snapshot.failure?.kind === 'mic_busy' ||
-        snapshot.failure?.kind === 'audio';
-      const connectionLost =
+        snapshot.failure?.kind === 'mic_busy';
+      const intentionalStop =
         snapshot.phase === 'restart_required' &&
-        /(?:connection closed|connection dropped)/i.test(
+        /(?:signed out|consent|Online Mode|left the screen|switched accounts|another call)/i.test(
           snapshot.restartReason || '',
         );
       const canFallBack =
-        ((snapshot.phase === 'failed' && !noMicrophone) || connectionLost) &&
+        ((snapshot.phase === 'failed' && !noMicrophone) ||
+          (snapshot.phase === 'restart_required' && !intentionalStop)) &&
         AppState.currentState === 'active';
       const attempt = attemptRef.current;
       void (async () => {
@@ -1490,6 +1522,35 @@ export const IncomingCallScreen: React.FC<IncomingCallScreenProps> = ({
     if (!send) return false;
     return send(text).catch(() => false);
   }, []);
+
+  /** User-triggered restart of offline voice capture ("Tap to speak"). */
+  const handleRetryOfflineVoice = useCallback((): void => {
+    if (closingRef.current || resolvedRef.current || pendingActionRef.current) {
+      return;
+    }
+    if (alertPrefsRef.current.callAnswerMode === 'buttons_only') return;
+    void (async () => {
+      try {
+        const permission = await PermissionsAndroid.request(
+          PermissionsAndroid.PERMISSIONS.RECORD_AUDIO,
+        );
+        if (closingRef.current || resolvedRef.current) return;
+        if (permission !== PermissionsAndroid.RESULTS.GRANTED) {
+          setReply(
+            'Microphone permission is unavailable. Use Acknowledge or Snooze below.',
+          );
+          return;
+        }
+      } catch {
+        return;
+      }
+      if (!retryOfflineVoice(reminderId, userId) && !closingRef.current) {
+        setReply(
+          'Offline voice is not ready right now. Use Acknowledge or Snooze below.',
+        );
+      }
+    })();
+  }, [reminderId, userId]);
 
   useEffect(() => {
     if (!visible || !reminderId) return;
@@ -1812,6 +1873,11 @@ export const IncomingCallScreen: React.FC<IncomingCallScreenProps> = ({
             pendingAction={pendingAction}
             reviewCard={reviewCard}
             answeredAtMs={answeredAtRef.current}
+            onRetryVoice={
+              alertPrefs.callAnswerMode === 'buttons_only'
+                ? undefined
+                : handleRetryOfflineVoice
+            }
           />
         )}
         {onlineCall && callState !== 'ringing' ? (
