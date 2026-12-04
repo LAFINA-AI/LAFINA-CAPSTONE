@@ -1,4 +1,4 @@
-import {VirtualNoteGrid} from './components/VirtualNoteGrid';
+import {NoteListCell, VirtualNoteGrid} from './components/VirtualNoteGrid';
 import {ScreenOverlays} from '../../navigation/RetainedTab';
 import {resolveCallTarget} from '../../navigation/resolveCallTarget';
 import React, {useCallback, useState, useEffect, useRef, useMemo} from 'react';
@@ -109,7 +109,7 @@ export const NotesScreen = React.memo(function NotesScreenView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   todoReloadRef.current = todo.loadTodos;
-  const {setHighlightedTaskId} = todo;
+  const {setHighlightedTaskId, openEditTodo} = todo;
   const handledRequest = useRef<string | null>(null);
   useEffect(() => {
     if (!openRequest || handledRequest.current === openRequest.requestId)
@@ -132,6 +132,9 @@ export const NotesScreen = React.memo(function NotesScreenView({
         const resolved = resolveCallTarget(userId, openRequest);
         if (resolved?.kind === 'task') {
           setHighlightedTaskId(resolved.item.id);
+          if (openRequest.openEditor) {
+            openEditTodo(resolved.item);
+          }
         } else {
           Alert.alert(
             'To-Do unavailable',
@@ -162,7 +165,14 @@ export const NotesScreen = React.memo(function NotesScreenView({
         'Could not read this note. Please try again.',
       );
     }
-  }, [openRequest, userId, data, setHighlightedTaskId, onOpenRequestHandled]);
+  }, [
+    openRequest,
+    userId,
+    data,
+    setHighlightedTaskId,
+    openEditTodo,
+    onOpenRequestHandled,
+  ]);
 
   const handleOpenParentNote = useCallback(
     (noteId: string) => {
@@ -904,6 +914,7 @@ export const NotesScreen = React.memo(function NotesScreenView({
             <FlatList
               key="list"
               data={data.filtered}
+              CellRendererComponent={NoteListCell}
               numColumns={1}
               keyExtractor={keyExtractor}
               contentContainerStyle={styles.notesList}

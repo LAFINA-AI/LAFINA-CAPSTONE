@@ -363,9 +363,10 @@ export function LessonQaSkill({
   const selectScope = useCallback(
     (nextScope: string) => {
       if (nextScope === effectiveSelectedId) return;
-      if (asking) {
+      if (askingRef.current || asking) {
         abortControllerRef.current?.abort();
         abortControllerRef.current = null;
+        askingRef.current = false;
         requestIdRef.current += 1;
         setAsking(false);
         setStreamingReply('');
@@ -859,8 +860,10 @@ export function LessonQaSkill({
           text: 'Delete',
           style: 'destructive',
           onPress: () => {
-            if (asking && effectiveSelectedId === mat.id) {
+            if ((askingRef.current || asking) && effectiveSelectedId === mat.id) {
               abortControllerRef.current?.abort();
+              abortControllerRef.current = null;
+              askingRef.current = false;
               requestIdRef.current += 1;
               setAsking(false);
               setStreamingReply('');
@@ -895,8 +898,10 @@ export function LessonQaSkill({
           text: 'Clear',
           style: 'destructive',
           onPress: () => {
-            if (asking) {
+            if (askingRef.current || asking) {
               abortControllerRef.current?.abort();
+              abortControllerRef.current = null;
+              askingRef.current = false;
               requestIdRef.current += 1;
               setAsking(false);
               setStreamingReply('');

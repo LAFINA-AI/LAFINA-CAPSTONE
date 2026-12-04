@@ -49,6 +49,9 @@ class LafinaMeetingRecorderModule(
     }
 
     private val transcribeExecutor = Executors.newSingleThreadScheduledExecutor()
+    private val controlExecutor = Executors.newSingleThreadExecutor { task ->
+        Thread(task, "lafina-meeting-control").apply { isDaemon = true }
+    }
     private var whisperContext = 0L
     private var whisperRelease: ScheduledFuture<*>? = null
     @Volatile private var importCancelled = false
@@ -215,6 +218,18 @@ class LafinaMeetingRecorderModule(
         }
     }
 
+    private fun submitControl(promise: Promise, code: String, block: () -> Unit) {
+        if (controlExecutor.isShutdown) {
+            promise.reject(code, "Meeting recorder is shutting down.")
+            return
+        }
+        try {
+            controlExecutor.execute(block)
+        } catch (e: java.util.concurrent.RejectedExecutionException) {
+            promise.reject(code, "Meeting recorder is shutting down.", e)
+        }
+    }
+
     private fun stopRecordingOwned(meetingId: String?, promise: Promise) {
         val stopToken = if (meetingId != null) java.util.UUID.randomUUID().toString() else null
         if (stopToken != null) LafinaMeetingService.pendingStops.add(stopToken)
@@ -238,7 +253,9 @@ class LafinaMeetingRecorderModule(
             }
         }
 
-        submitTranscribe(promise, "MEETING_STOP_ERROR") {
+        // Wait for service shutdown on the dedicated control executor so stopping or
+        // signing out never stalls behind a long-running Whisper transcription job.
+        submitControl(promise, "MEETING_STOP_ERROR") {
             try {
                 var waited = 0
                 val stillStopping = {
@@ -251,7 +268,7 @@ class LafinaMeetingRecorderModule(
                 }
                 if (stillStopping()) {
                     promise.reject("MEETING_STOP_ERROR", "Recording has not stopped yet. Please try again.")
-                    return@submitTranscribe
+                    return@submitControl
                 }
                 // Shutdown acknowledgements never expose another capture's file paths.
                 val chunks = if (meetingId == null) LafinaMeetingService.snapshotChunks() else emptyList()
@@ -394,6 +411,9 @@ class LafinaMeetingRecorderModule(
             } catch (_: java.util.concurrent.RejectedExecutionException) {
             }
             transcribeExecutor.shutdown()
+        }
+        if (!controlExecutor.isShutdown) {
+            controlExecutor.shutdownNow()
         }
         super.invalidate()
     }

@@ -146,8 +146,15 @@ export const useScheduleItemModal = (
   const openEdit = useCallback(
     (item: Task | Event, type: 'task' | 'event') => {
       const baseId = baseScheduleEntityId(item.id);
+      const storedBase =
+        baseId !== item.id
+          ? type === 'task'
+            ? tasksStore.getAllTasks(userId).find(t => t.id === baseId) ?? null
+            : tasksStore.getAllEvents(userId).find(e => e.id === baseId) ?? null
+          : null;
+      const effectiveItem = storedBase ?? {...item, id: baseId};
       setModalType(type);
-      setEditingItem({...item, id: baseId});
+      setEditingItem(effectiveItem);
       const existingEventNote =
         type === 'event'
           ? scheduleEntriesStore
@@ -156,23 +163,34 @@ export const useScheduleItemModal = (
               ?.content ?? ''
           : '';
       setForm({
-        title: item.title,
+        title: effectiveItem.title,
         // The item's own date (AGY-PORT 06): editing an overdue or other-day item
         // from a chip must not move its reminder to the day currently selected.
+        // For a recurring occurrence, keep the series base row's original date.
         date:
-          (type === 'task' ? (item as Task).dueDate : (item as Event).date) ||
-          undefined,
+          (type === 'task'
+            ? (effectiveItem as Task).dueDate
+            : (effectiveItem as Event).date) || undefined,
         time:
           type === 'task'
-            ? (item as Task).dueTime || '12:00'
-            : (item as Event).startTime,
-        endTime: type === 'event' ? (item as Event).endTime : '13:00',
+            ? (effectiveItem as Task).dueTime || '12:00'
+            : (effectiveItem as Event).startTime,
+        endTime: type === 'event' ? (effectiveItem as Event).endTime : '13:00',
         priority:
-          type === 'task' ? (item as Task).priority || 'Medium' : 'Medium',
-        category: type === 'task' ? (item as Task).category || 'Work' : 'Work',
-        location: type === 'event' ? (item as Event).location || '' : '',
-        notes: type === 'task' ? (item as Task).notes || '' : existingEventNote,
-        recurrenceRule: item.recurrenceRule || null,
+          type === 'task'
+            ? (effectiveItem as Task).priority || 'Medium'
+            : 'Medium',
+        category:
+          type === 'task'
+            ? (effectiveItem as Task).category || 'Work'
+            : 'Work',
+        location:
+          type === 'event' ? (effectiveItem as Event).location || '' : '',
+        notes:
+          type === 'task'
+            ? (effectiveItem as Task).notes || ''
+            : existingEventNote,
+        recurrenceRule: effectiveItem.recurrenceRule || null,
       });
       setVisible(true);
     },

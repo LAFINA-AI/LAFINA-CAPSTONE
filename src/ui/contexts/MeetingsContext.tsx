@@ -893,13 +893,17 @@ export const MeetingsProvider: React.FC<{
       const cleanTitle =
         rawName.replace(/\.[^/.]+$/, '').trim() || 'Imported Audio';
 
-      setProcessing({
-        meetingId,
-        stage: 'transcribing',
-        percent: 0,
-        message: 'Importing and preparing audio file…',
-        etaSeconds: null,
-      });
+      if (!job.current) {
+        setProcessing(prev =>
+          prev ?? {
+            meetingId: meetingId!,
+            stage: 'transcribing',
+            percent: 0,
+            message: 'Importing and preparing audio file…',
+            etaSeconds: null,
+          },
+        );
+      }
 
       const importResult = await meetingRecorder.importAudioFile(
         file.uri,

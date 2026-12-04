@@ -64,8 +64,10 @@ export const MeetingsScreen: React.FC<MeetingsScreenProps> = ({
 
   const processingId = processing?.meetingId;
   useEffect(() => {
-    if (processingId) setOpenId(processingId);
-  }, [processingId]);
+    if (processingId && meetings.some(meeting => meeting.id === processingId)) {
+      setOpenId(processingId);
+    }
+  }, [processingId, meetings]);
 
   const open = useMemo(
     () => meetings.find(meeting => meeting.id === openId) ?? null,
@@ -118,6 +120,17 @@ export const MeetingsScreen: React.FC<MeetingsScreenProps> = ({
       </Text>
     </ToolSheet>
   );
+  const handleImportAudio = useCallback(() => {
+    void importAudio().catch((err: unknown) => {
+      Alert.alert(
+        'Import Failed',
+        err instanceof Error && err.message
+          ? err.message
+          : 'Could not import that audio file.',
+      );
+    });
+  }, [importAudio]);
+
   const privacyAction = {
     key: 'privacy',
     label: 'Where your audio goes',
@@ -128,9 +141,7 @@ export const MeetingsScreen: React.FC<MeetingsScreenProps> = ({
     key: 'import',
     label: 'Import audio recording from phone',
     icon: Upload,
-    onPress: () => {
-      void importAudio();
-    },
+    onPress: handleImportAudio,
   };
 
   if (open) {
@@ -243,7 +254,7 @@ export const MeetingsScreen: React.FC<MeetingsScreenProps> = ({
                   borderColor: modernPalette.border,
                 },
               ]}
-              onPress={() => void importAudio()}
+              onPress={handleImportAudio}
               accessibilityRole="button"
               accessibilityLabel="Import audio recording from phone"
               testID="meeting-empty-import-btn"

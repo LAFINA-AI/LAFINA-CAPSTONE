@@ -25,6 +25,7 @@ import {useThemedStyles} from '../../theme/createThemedStyles';
 import {AddBlockModal} from '../calendar/components/AddBlockModal';
 import {AddTaskEventModal} from '../calendar/components/AddTaskEventModal';
 import {AlarmEditorModal} from '../calendar/components/AlarmEditorModal';
+import {formatLocalDate} from '../calendar/utils/calendarHelpers';
 import {
   CustomizeDashboardModal,
   DashboardHeader,
@@ -224,13 +225,18 @@ export const DashboardScreen = React.memo(function Dashboard({
     [onOpenCalendarTab, todayStr],
   );
   const pressReminder = useCallback(
-    (rem: Reminder) =>
+    (rem: Reminder) => {
+      const parsed = new Date(rem.triggerAt);
+      const localDate = Number.isFinite(parsed.getTime())
+        ? formatLocalDate(parsed)
+        : todayStr;
       onOpenCalendarTab({
         entityId: rem.id,
         entityKind: 'reminder',
-        date: rem.triggerAt.slice(0, 10),
-      }),
-    [onOpenCalendarTab],
+        date: localDate,
+      });
+    },
+    [onOpenCalendarTab, todayStr],
   );
   const pressNote = useCallback(
     (noteId: string) => onOpenNotesTab(noteId),

@@ -47,6 +47,13 @@ export const RecorderCard: React.FC = () => {
     setIsImporting(true);
     try {
       await importAudio();
+    } catch (err: unknown) {
+      Alert.alert(
+        'Import Failed',
+        err instanceof Error && err.message
+          ? err.message
+          : 'Could not import that audio file.',
+      );
     } finally {
       setIsImporting(false);
     }

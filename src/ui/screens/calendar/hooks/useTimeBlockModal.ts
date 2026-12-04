@@ -48,13 +48,21 @@ export const useTimeBlockModal = (
         const next = {...prev, [key]: value};
         if (key === 'startTime') {
           const startStr = value as string;
-          const [h, m] = startStr.split(':').map(Number);
-          const date = new Date();
-          date.setHours(isNaN(h) ? 0 : h, isNaN(m) ? 0 : m, 0, 0);
-          date.setHours(date.getHours() + 1);
-          const nextH = date.getHours().toString().padStart(2, '0');
-          const nextM = date.getMinutes().toString().padStart(2, '0');
-          next.endTime = `${nextH}:${nextM}`;
+          const [rawH, rawM] = startStr.split(':').map(Number);
+          const h = Number.isFinite(rawH) ? rawH : 0;
+          const m = Number.isFinite(rawM) ? rawM : 0;
+          const endTotal = h * 60 + m + 60;
+          if (endTotal > 24 * 60) {
+            next.endTime = '23:59';
+          } else if (endTotal === 24 * 60) {
+            next.endTime = '00:00';
+          } else {
+            const nextH = Math.floor(endTotal / 60)
+              .toString()
+              .padStart(2, '0');
+            const nextM = (endTotal % 60).toString().padStart(2, '0');
+            next.endTime = `${nextH}:${nextM}`;
+          }
         }
         return next;
       });
@@ -105,21 +113,29 @@ export const useTimeBlockModal = (
     [],
   );
 
-  const openEditBlock = useCallback((block: TimeBlock) => {
-    const baseBlock = {...block, id: baseScheduleEntityId(block.id)};
-    setEditingBlock(baseBlock);
-    setForm({
-      title: baseBlock.title,
-      date: baseBlock.date,
-      startTime: baseBlock.startTime,
-      endTime: baseBlock.endTime,
-      category: baseBlock.category,
-      color: baseBlock.color,
-      notes: baseBlock.notes || '',
-      recurrenceRule: baseBlock.recurrenceRule || null,
-    });
-    setVisible(true);
-  }, []);
+  const openEditBlock = useCallback(
+    (block: TimeBlock) => {
+      const baseId = baseScheduleEntityId(block.id);
+      const storedBase =
+        baseId !== block.id
+          ? timeBlocksStore.getAll(userId).find(b => b.id === baseId) ?? null
+          : null;
+      const baseBlock = storedBase ?? {...block, id: baseId};
+      setEditingBlock(baseBlock);
+      setForm({
+        title: baseBlock.title,
+        date: baseBlock.date,
+        startTime: baseBlock.startTime,
+        endTime: baseBlock.endTime,
+        category: baseBlock.category,
+        color: baseBlock.color,
+        notes: baseBlock.notes || '',
+        recurrenceRule: baseBlock.recurrenceRule || null,
+      });
+      setVisible(true);
+    },
+    [userId],
+  );
 
   const close = useCallback(() => setVisible(false), []);
 

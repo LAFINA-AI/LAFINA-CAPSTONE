@@ -52,6 +52,60 @@ const RowLayout = createContext<
 >(null);
 export const useGridRowLayout = () => useContext(RowLayout);
 
+/**
+ * CellRendererComponent for single-column Notes List view so every NoteCard
+ * reports its FlatList-relative `y` coordinate (not row-local `0`), matching
+ * VirtualNoteGrid's drag-and-drop coordinate space.
+ */
+export function NoteListCell({
+  children,
+  onLayout,
+  style,
+}: {
+  children?: React.ReactNode;
+  onLayout?: (event: LayoutChangeEvent) => void;
+  style?: StyleProp<ViewStyle>;
+}) {
+  const cellY = useRef(0);
+  const cards = useRef(
+    new Map<
+      string,
+      {layout: CardLayout; save: (id: string, layout: CardLayout) => void}
+    >(),
+  );
+  const report = useCallback(
+    (
+      id: string,
+      layout: CardLayout,
+      save: (id: string, layout: CardLayout) => void,
+    ) => {
+      cards.current.set(id, {layout, save});
+      save(id, {
+        ...layout,
+        y: layout.y + cellY.current,
+      });
+    },
+    [],
+  );
+  return (
+    <View
+      style={style}
+      onLayout={event => {
+        onLayout?.(event);
+        cellY.current = event.nativeEvent.layout.y;
+        for (const [id, {layout, save}] of cards.current) {
+          save(id, {
+            ...layout,
+            y: layout.y + cellY.current,
+          });
+        }
+      }}
+    >
+      <RowLayout.Provider value={report}>{children}</RowLayout.Provider>
+    </View>
+  );
+}
+
 const Row = React.memo(function GridRowView({
   row,
   renderItem,

@@ -376,7 +376,11 @@ export const AddBlockModal: React.FC<AddBlockModalProps> = ({ state, timeFormat2
                       </TouchableOpacity>
                       {showUntilDatePicker && (
                         <DateTimePicker
-                          value={repeatUntil ? new Date(repeatUntil) : new Date()}
+                          value={
+                            repeatUntil
+                              ? new Date(`${repeatUntil}T00:00:00`)
+                              : new Date()
+                          }
                           mode="date"
                           display="default"
                           onChange={(_event, date) => {
