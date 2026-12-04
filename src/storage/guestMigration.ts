@@ -392,13 +392,13 @@ export const guestMigration = {
           now,
         });
       }
-      // Transfer local Skills preferences/timers/GWA/study state and recorded meetings from guest.
+      // Transfer local Skills preferences/timers/GWA/study state, Quick Chat history, and recorded meetings from guest.
       tx.executeSync(
-        `UPDATE OR IGNORE local_settings SET user_id = ? WHERE user_id = ? AND key LIKE 'skills.%'`,
+        `UPDATE OR IGNORE local_settings SET user_id = ? WHERE user_id = ? AND (key LIKE 'skills.%' OR key = 'quickChat.history.v1')`,
         [cloudUserId, GUEST_USER_ID],
       );
       tx.executeSync(
-        `DELETE FROM local_settings WHERE user_id = ? AND key LIKE 'skills.%'`,
+        `DELETE FROM local_settings WHERE user_id = ? AND (key LIKE 'skills.%' OR key = 'quickChat.history.v1')`,
         [GUEST_USER_ID],
       );
       tx.executeSync(

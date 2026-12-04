@@ -362,7 +362,7 @@ export const resetPersonalData = (
           tx,
         );
         tx.executeSync(
-          `DELETE FROM local_settings WHERE user_id = ? AND (key LIKE 'skills.%' OR key = 'onboarding.memory.v1')`,
+          `DELETE FROM local_settings WHERE user_id = ? AND (key LIKE 'skills.%' OR key = 'onboarding.memory.v1' OR key = 'quickChat.history.v1')`,
           [userId],
         );
         tx.executeSync(`DELETE FROM recorded_meetings WHERE user_id = ?`, [

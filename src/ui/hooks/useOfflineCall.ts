@@ -1,6 +1,7 @@
 import {useEffect, useRef, useState} from 'react';
 import {AppState} from 'react-native';
 import {
+  cancelPendingVoiceConversationStart,
   registerVoiceConversation,
   startVoiceConversation,
 } from '../../cloud/voiceConversation';
@@ -106,9 +107,14 @@ export const useOfflineCall = (
       const controller = controllerRef.current;
       if (controller) void startVoiceConversation(controller);
     },
-    end: () => controllerRef.current?.end(),
-    endAndWait: async () =>
-      (await controllerRef.current?.endAndWait()) ?? false,
+    end: () => {
+      cancelPendingVoiceConversationStart();
+      controllerRef.current?.end();
+    },
+    endAndWait: async () => {
+      cancelPendingVoiceConversationStart();
+      return (await controllerRef.current?.endAndWait()) ?? false;
+    },
     setMuted: muted => controllerRef.current?.setMuted(muted),
     setSpeechPaused: async () => false,
     completeLocalTurn: () => undefined,

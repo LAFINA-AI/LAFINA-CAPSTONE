@@ -26,6 +26,7 @@ import {
 import type {ChatMessage} from '../../storage/chatStore';
 import type {ChatMemoryChanges} from '../../storage/chatMemoryStore';
 import {localSettingsStore} from '../../storage/localSettingsStore';
+import {subscribeOwnerWorkInvalidation} from '../../storage/ownerWorkEpoch';
 import {chatMemoryService} from '../../cloud/chatMemoryService';
 import {
   cancelReviewedCommand,
@@ -678,3 +679,11 @@ export const quickChatController = {
     listeners.clear();
   },
 };
+
+// Clear in-memory Quick Chat transcript whenever Clear All Data, Presentation
+// Mode, or a session switch invalidates the owner's local state.
+subscribeOwnerWorkInvalidation(owner => {
+  if (!owner || owner === state.ownerId) {
+    quickChatController.clear(owner ?? undefined);
+  }
+});

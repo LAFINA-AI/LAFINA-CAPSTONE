@@ -87,6 +87,8 @@ export interface ChatReviewResolution {
   status: ChatReviewResolutionStatus;
   summary?: string | null;
   resolvedAt?: string | null;
+  entityType?: string | null;
+  entityId?: string | null;
 }
 
 export interface ChatMessageMetadata {
@@ -289,6 +291,12 @@ const extractReviewResolution = (
       : {}),
     ...(typeof value.resolvedAt === 'string'
       ? {resolvedAt: value.resolvedAt}
+      : {}),
+    ...(typeof value.entityType === 'string' && value.entityType.trim()
+      ? {entityType: value.entityType}
+      : {}),
+    ...(typeof value.entityId === 'string' && value.entityId.trim()
+      ? {entityId: value.entityId}
       : {}),
   };
 };
@@ -960,12 +968,17 @@ export const chatStore = {
     metadata?: ChatMessageMetadata | null,
     preferredSessionId?: string | null,
   ): ChatMessage | null => {
-    const pinnedValid =
-      preferredSessionId &&
-      !isUstpSessionId(preferredSessionId) &&
-      findSessionFor(userId, preferredSessionId) !== null
-        ? preferredSessionId
-        : null;
+    let pinnedValid: string | null = null;
+    if (preferredSessionId && !isUstpSessionId(preferredSessionId)) {
+      try {
+        if (findSessionFor(userId, preferredSessionId) !== null) {
+          pinnedValid = preferredSessionId;
+        }
+      } catch {
+        // Pinned session was deleted or no longer belongs to this account; fall back safely.
+        pinnedValid = null;
+      }
+    }
     const openId = pinnedValid ?? chatStore.currentSessionId(userId);
     let targetSessionId: string | null = openId;
     if (isUstpSessionId(openId)) {

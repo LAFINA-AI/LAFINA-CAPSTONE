@@ -7,6 +7,7 @@ import {
   type PresentationModeState,
 } from './presentationModeStore';
 import {syncOutboxStore} from './syncOutboxStore';
+import {noteSessionChange} from './sessionEpoch';
 
 export const PRESENTATION_SNAPSHOT_VERSION = 1;
 
@@ -77,6 +78,7 @@ const MANAGED_SETTING_EXACT_KEYS: ReadonlySet<string> = new Set([
   'ustp_handbook_enabled',
   'product_tour',
   'reminder.callQueue.v1',
+  'quickChat.history.v1',
 ]);
 
 export const isPresentationManagedSettingKey = (key: string): boolean => {
@@ -397,7 +399,7 @@ export const enterPresentationSandbox = (
     throw new Error('Presentation Mode requires an active local database.');
   }
 
-  return db.transactionSync(tx => {
+  const result = db.transactionSync(tx => {
     const existingState = presentationModeStore.getState(userId, tx);
     if (existingState?.active) {
       return {
@@ -448,6 +450,12 @@ export const enterPresentationSandbox = (
       state: nextState,
     };
   });
+  if (result.entered) {
+    // Fence any in-flight cloud sync pass or async owner work started before
+    // entering the sandbox so it cannot write into or upload demo data.
+    noteSessionChange();
+  }
+  return result;
 };
 
 /**
@@ -463,7 +471,7 @@ export const refreshPresentationSandbox = (
     throw new Error('Presentation Mode requires an active local database.');
   }
 
-  return db.transactionSync(tx => {
+  const result = db.transactionSync(tx => {
     const existingState = presentationModeStore.getState(userId, tx);
     if (
       !existingState?.active ||
@@ -489,6 +497,10 @@ export const refreshPresentationSandbox = (
       state: nextState,
     };
   });
+  if (result.refreshed) {
+    noteSessionChange();
+  }
+  return result;
 };
 
 /**
@@ -502,7 +514,7 @@ export const exitPresentationSandbox = (
     return {restored: false, ownerId: userId, hadSnapshot: false};
   }
 
-  return db.transactionSync(tx => {
+  const result = db.transactionSync(tx => {
     const state = presentationModeStore.getState(userId, tx);
     const rawSnapshot = presentationModeStore.readSnapshotJson(userId, tx);
 
@@ -536,6 +548,10 @@ export const exitPresentationSandbox = (
       hadSnapshot: snapshot !== null,
     };
   });
+  if (result.restored) {
+    noteSessionChange();
+  }
+  return result;
 };
 
 /**

@@ -551,6 +551,8 @@ export class OfflineCallController implements ConversationController {
         this.armTranscribeWatchdog?.();
       }) ?? (() => undefined);
     try {
+      // Prevent unhandled rejection if transcribing timeout wins and capture.result later rejects.
+      capture.result.catch(() => undefined);
       const outcome = await Promise.race([capture.result, transcribing]);
       if (!this.current(gen)) return {kind: 'interrupted'};
       this.update({micCapturing: false, level: 0, toolPhrase: null});
@@ -627,8 +629,11 @@ export class OfflineCallController implements ConversationController {
     let reply: OfflineReply;
     let timer: ReturnType<typeof setTimeout> | null = null;
     try {
+      const respondPromise = this.deps.respond(text, source, {isCurrent});
+      // Prevent unhandled rejection if the timeout wins before respond settles.
+      respondPromise.catch(() => undefined);
       reply = await Promise.race([
-        this.deps.respond(text, source, {isCurrent}),
+        respondPromise,
         new Promise<OfflineReply>(resolve => {
           timer = setTimeout(() => {
             // Retire this turn first, so its late answer is dropped.

@@ -843,6 +843,7 @@ const assertActiveLocalUser = (
   if (
     session.userId !== localUserId ||
     !userStore.getUserById(localUserId) ||
+    presentationModeStore.isActive(localUserId) ||
     (expectedSessionGeneration !== undefined &&
       getSessionGeneration() !== expectedSessionGeneration)
   ) {
@@ -1242,6 +1243,9 @@ const applyAuthoritativeSnapshot = (
   let localRemoteChanges = 0;
   const chatTally: ChatApplyTally = {changed: false, removed: false};
   db.transactionSync((tx: DatabaseTransaction) => {
+    if (presentationModeStore.isActive(localUserId, tx)) {
+      throw new Error('The active local account changed during sync.');
+    }
     syncOutboxStore.setSuppression(
       localUserId,
       true,
@@ -1317,13 +1321,15 @@ const applyAuthoritativeSnapshot = (
         tx,
       );
     } finally {
-      syncOutboxStore.setSuppression(
-        localUserId,
-        false,
-        ACCOUNT_SCOPE,
-        localUserId,
-        tx,
-      );
+      if (!presentationModeStore.isActive(localUserId, tx)) {
+        syncOutboxStore.setSuppression(
+          localUserId,
+          false,
+          ACCOUNT_SCOPE,
+          localUserId,
+          tx,
+        );
+      }
     }
   });
   remoteChangesApplied += localRemoteChanges;
@@ -1503,8 +1509,23 @@ const applyPage = (
     );
   }
 
+  const rejectedEntityKeys = new Set<string>();
+  for (const result of response.rejected) {
+    if (
+      !(
+        isChatSyncEntityType(result.entityType) &&
+        result.reason === CHAT_LIMIT_REASON
+      )
+    ) {
+      rejectedEntityKeys.add(`${result.entityType}:${result.entityId}`);
+    }
+  }
+
   const chatTally: ChatApplyTally = {changed: false, removed: false};
   db.transactionSync((tx: DatabaseTransaction) => {
+    if (presentationModeStore.isActive(localUserId, tx)) {
+      throw new Error('The active local account changed during sync.');
+    }
     syncOutboxStore.setSuppression(
       localUserId,
       true,
@@ -1518,6 +1539,7 @@ const applyPage = (
           `${change.entityType}:${change.entityId}:${change.version}`,
         );
         if (
+          rejectedEntityKeys.has(`${change.entityType}:${change.entityId}`) ||
           hasPendingLocalMutation(
             tx,
             localUserId,
@@ -1582,13 +1604,15 @@ const applyPage = (
         tx,
       );
     } finally {
-      syncOutboxStore.setSuppression(
-        localUserId,
-        false,
-        ACCOUNT_SCOPE,
-        localUserId,
-        tx,
-      );
+      if (!presentationModeStore.isActive(localUserId, tx)) {
+        syncOutboxStore.setSuppression(
+          localUserId,
+          false,
+          ACCOUNT_SCOPE,
+          localUserId,
+          tx,
+        );
+      }
     }
   });
 
@@ -2300,6 +2324,7 @@ export const syncWorker = {
           snapshotItemKeys.clear();
 
           // Now that the cloud's chats are here, send this phone's own.
+          assertActiveLocalUser(localUserId, sessionGeneration);
           queueUnsyncedChat(localUserId, effectiveTypes);
           preparedBatch = prepareOutboxBatch(localUserId, effectiveTypes);
           rejectedCount += preparedBatch.oversizedCount;

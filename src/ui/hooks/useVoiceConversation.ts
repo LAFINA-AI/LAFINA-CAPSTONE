@@ -71,6 +71,8 @@ export interface VoiceConversationHandle {
   endAfterReply: (maxMs?: number) => void;
   cancelEndAfterReply: () => void;
   setPreferences: (preferences: Partial<VoicePersonaPreferences>) => void;
+  /** Clears a terminal failure back to idle when switching modes. */
+  clearFailure?: () => void;
 }
 
 /**
@@ -286,5 +288,6 @@ export const useVoiceConversation = (
       (await controllerRef.current?.sendContext(information)) ?? false,
     endAfterReply: maxMs => controllerRef.current?.endAfterReply(maxMs),
     cancelEndAfterReply: () => controllerRef.current?.cancelEndAfterReply(),
+    clearFailure: () => controllerRef.current?.clearFailure(),
   };
 };

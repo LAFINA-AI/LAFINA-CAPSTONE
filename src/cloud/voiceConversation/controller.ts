@@ -443,6 +443,8 @@ export class VoiceConversationController {
   private turnCounter = 0;
   private speechPaused = false;
   private desiredMuted = false;
+  /** True when mute changed while native transport was opening or unparked. */
+  private muteDirty = false;
   private activeToolsForTurn = 0;
   /** endAfterReply is waiting for LAFINA's next spoken answer to finish. */
   private endAfter: {sawSpeech: boolean; maxMs: number} | null = null;
@@ -1181,6 +1183,9 @@ export class VoiceConversationController {
           : {}),
       },
     });
+    const openedMuted =
+      !soft && Boolean(this.desiredMuted || (reconnecting && this.snapshot.muted));
+    this.muteDirty = false;
     let timedOut = false;
     this.transportOpening = true;
     this.segmentConnected = false;
@@ -1206,9 +1211,7 @@ export class VoiceConversationController {
                 allowLocalTestServer: this.deps.allowLocalTestServer === true,
                 appOwnedAudio: this.deps.appOwnedAudio === true,
                 ...(opening.quiet ? {suppressOpeningAudio: true} : {}),
-                ...(this.desiredMuted || (reconnecting && this.snapshot.muted)
-                  ? {startMuted: true}
-                  : {}),
+                ...(openedMuted ? {startMuted: true} : {}),
               });
         opened.then(resolve, reject);
       });
@@ -1313,6 +1316,34 @@ export class VoiceConversationController {
           }
         : {}),
     });
+    // Reconcile native mute if the user toggled Mute (or speech paused) while
+    // transport.start()/reconnect() was in flight, so native capture can never
+    // stream while the UI displays "Muted".
+    const targetNativeMuted = this.speechPaused || this.desiredMuted;
+    if (this.muteDirty || (!soft && targetNativeMuted !== openedMuted)) {
+      this.muteDirty = false;
+      const syncGen = gen;
+      void this.queueMute(
+        live,
+        () => this.speechPaused || this.desiredMuted,
+      ).then(ok => {
+        if (syncGen !== this.generation || this.live !== live) return;
+        const effectiveMuted = this.speechPaused || this.desiredMuted;
+        if (ok) {
+          this.update({
+            muted: this.desiredMuted,
+            micCapturing: !effectiveMuted,
+            level: effectiveMuted ? 0 : this.snapshot.level,
+          });
+        } else {
+          this.update({
+            notice: effectiveMuted
+              ? 'The microphone could not be muted. End the call to stop capture.'
+              : 'The microphone could not turn back on. End the conversation and start again.',
+          });
+        }
+      });
+    }
     if (
       this.personaPreferences.language !== 'en' ||
       this.personaPreferences.pacing !== 'normal' ||
@@ -1763,6 +1794,7 @@ export class VoiceConversationController {
 
   private fail(gen: number, kind: ConversationFailureKind, message?: string) {
     if (gen !== this.generation || this.disposed) return;
+    this.generation += 1;
     this.teardown();
     const failure: ConversationFailure = {
       kind,
@@ -1785,6 +1817,12 @@ export class VoiceConversationController {
   }
 
   // ── Controls ──────────────────────────────────────────────────────────
+
+  /** Resets a stale terminal failure back to idle before a fresh mode switch. */
+  clearFailure = (): void => {
+    if (this.disposed || this.snapshot.phase !== 'failed') return;
+    this.update({phase: 'idle', failure: null});
+  };
 
   /** The student ends the conversation. Idempotent. */
   end = (): void => {
@@ -1873,6 +1911,7 @@ export class VoiceConversationController {
         }
         return;
       }
+      this.muteDirty = true;
       this.update({muted, level: 0});
       return;
     }
@@ -2809,6 +2848,7 @@ export class VoiceConversationController {
   private teardown() {
     this.speechPaused = false;
     this.desiredMuted = false;
+    this.muteDirty = false;
     this.activeToolsForTurn = 0;
     this.endAfter = null;
     this.endingAfterReplyTail = false;
