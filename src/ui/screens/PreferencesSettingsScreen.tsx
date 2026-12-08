@@ -279,6 +279,7 @@ export const PreferencesSettingsScreen: React.FC<
   activeUserRef.current = userId;
   const isSavingRef = React.useRef(false);
   const deletingCloudChatsRef = React.useRef(false);
+  const deletingModelRef = React.useRef<string | null>(null);
 
   React.useEffect(() => {
     mountedRef.current = true;
@@ -487,8 +488,29 @@ export const PreferencesSettingsScreen: React.FC<
           text: 'Delete',
           style: 'destructive',
           onPress: async () => {
-            await deleteOfflineModel(modelId, userId);
-            await refreshModelsState();
+            if (deletingModelRef.current === modelId) return;
+            const reqUserId = userId;
+            deletingModelRef.current = modelId;
+            try {
+              await deleteOfflineModel(modelId, reqUserId);
+              if (!mountedRef.current || activeUserRef.current !== reqUserId) {
+                return;
+              }
+              await refreshModelsState();
+            } catch (err) {
+              if (mountedRef.current && activeUserRef.current === reqUserId) {
+                Alert.alert(
+                  'Delete Error',
+                  err instanceof Error && err.message
+                    ? err.message
+                    : 'Could not remove the offline AI model. Please try again.',
+                );
+              }
+            } finally {
+              if (deletingModelRef.current === modelId) {
+                deletingModelRef.current = null;
+              }
+            }
           },
         },
       ],
@@ -1592,8 +1614,21 @@ export const PreferencesSettingsScreen: React.FC<
         alarmHealth={alarmHealth}
         onClose={() => setPermissionModalVisible(false)}
         onRefreshStatus={() => {
-          void getReminderPermissionStatus().then(setPermissionStatus);
-          void getAlarmHealth().then(setAlarmHealth);
+          const reqUserId = userId;
+          void getReminderPermissionStatus()
+            .then(status => {
+              if (mountedRef.current && activeUserRef.current === reqUserId) {
+                setPermissionStatus(status);
+              }
+            })
+            .catch(() => undefined);
+          void getAlarmHealth()
+            .then(alarms => {
+              if (mountedRef.current && activeUserRef.current === reqUserId) {
+                setAlarmHealth(alarms);
+              }
+            })
+            .catch(() => undefined);
         }}
       />
     </View>

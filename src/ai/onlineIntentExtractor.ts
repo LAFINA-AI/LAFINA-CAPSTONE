@@ -139,13 +139,13 @@ const ENTITY_TYPES = new Set<CrudTargetEntityType>([
 ]);
 
 const UNSTRUCTURED_PLANNER_PHRASE =
-  /\b(?:schedule|reschedule|book|block\s+out|remind\s+me|set\s+(?:a|an)?\s*reminder|add\s+(?:a\s+)?(?:task|todo|to-?do|to\s+do|event|meeting|appointment|note|reminder|checklist)|put\s+.+\s+on\s+(?:my|the)\s+(?:calendar|schedule|to-?do|to\s+do|todo)(?:\s+list)?|add\s+.+\s+to\s+(?:my|the)\s+(?:to-?do|to\s+do|todo)(?:\s+list)?|create\s+(?:a\s+)?(?:task|todo|to-?do|event|time\s*block|reminder|note|checklist)|check\s+off|tick\s+off|uncheck|untick|reopen|pin|unpin|mark\s+.+\s+as\s+(?:done|complete|completed|not\s+done|incomplete|open|pending)|don['’]?t\s+forget\s+to|i\s+have\s+(?:a|an)\s+(?:meeting|appointment|exam|quiz|class|call|deadline|presentation|event)\b|need\s+to\s+(?:submit|finish|meet|attend|study|review|call|buy|print)|jot\s+(?:this\s+)?down|cancel\s+(?:my|the)|delete\s+(?:my|the)|move\s+(?:my|the)\s+.+\s+to|change\s+(?:the\s+)?(?:priority|category|title|time|date))\b/i;
+  /\b(?:schedule|reschedule|book|block\s+out|remind\s+me|set\s+(?:a|an)?\s*reminder|add\s+(?:a\s+)?(?:task|todo|to-?do|to\s+do|event|meeting|appointment|note|reminder|checklist)|put\s+.+\s+on\s+(?:my|the)\s+(?:calendar|schedule|to-?do|to\s+do|todo)(?:\s+list)?|add\s+.+\s+to\s+(?:my|the)\s+(?:to-?do|to\s+do|todo)(?:\s+list)?|create\s+(?:a\s+)?(?:task|todo|to-?do|event|time\s*block|reminder|note|checklist)|check\s+off|tick\s+off|uncheck|untick|reopen|pin|unpin|mark\s+.+\s+as\s+(?:done|complete|completed|not\s+done|incomplete|open|pending)|don['’]?t\s+forget\s+to|i\s+have\s+(?:a|an)\s+(?:meeting|appointment|exam|quiz|class|call|deadline|presentation|event)\b|need\s+to\s+(?:submit|finish|meet|attend|study|review|call|buy|print)|jot\s+(?:this\s+)?down|cancel\s+(?:my|the|all)|delete\s+(?:my|the|all)|remove\s+(?:my|the|all)|clear\s+(?:my|the|all)|erase\s+(?:my|the|all)|wipe\s+(?:my|the|all)|move\s+(?:my|the)\s+.+\s+to|change\s+(?:the\s+)?(?:priority|category|title|time|date))\b/i;
 
 const OPEN_ENDED_PLANNING_OR_STUDY_QUESTION =
   /^(?:what|why|how|who|where|when|explain|summarize|define|compare|outline|tell\s+me|give\s+me|plan\s+my\s+(?:week|day|month|semester)|help\s+me\s+plan)\b/i;
 
 const POLITE_COMMAND_QUESTION =
-  /^(?:can|could|would|will)\s+you\s+(?:please\s+)?(?:schedule|reschedule|book|block|remind|add|create|make|set|put|cancel|delete|move|update|edit|change|rename|jot|save|complete|finish|check\s+off|uncheck|reopen|pin|unpin)\b/i;
+  /^(?:can|could|would|will)\s+you\s+(?:please\s+)?(?:schedule|reschedule|book|block|remind|add|create|make|set|put|cancel|delete|remove|clear|erase|wipe|move|update|edit|change|rename|jot|save|complete|finish|check\s+off|uncheck|reopen|pin|unpin)\b/i;
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const TIME_RE = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
@@ -177,6 +177,7 @@ export function shouldUseOnlineIntentExtraction(
   }
 
   if (
+    fastPath.bulkScope ||
     fastPath.intent === 'query_schedule' ||
     fastPath.intent === 'query_notes' ||
     DEVICE_ONLY_INTENTS.has(fastPath.intent) ||

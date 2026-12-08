@@ -85,7 +85,6 @@ import type {
 } from './src/scheduler';
 import {syncWorker} from './src/sync/syncWorker';
 import {createSyncScheduler} from './src/sync/syncScheduler';
-import {appUpdater} from './src/updates';
 
 // Screens & UI
 import {ChatScreen} from './src/ui/screens/ChatScreen';
@@ -782,11 +781,6 @@ function AppContent({
       }
 
       setStartupReady(true);
-
-      void appUpdater
-        .markLaunchSuccessful()
-        .then(() => appUpdater.check({quiet: true}))
-        .catch(() => undefined);
     } catch (error) {
       console.error('Failed application startup setup:', error);
       setStartupError(

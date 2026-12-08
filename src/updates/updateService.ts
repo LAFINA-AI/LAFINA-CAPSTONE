@@ -153,7 +153,7 @@ export const apkBlocker = (
   return null;
 };
 
-export const createUpdateService = (deps: UpdateServiceDeps = {}) => {
+const createUpdateServiceImpl = (deps: UpdateServiceDeps = {}) => {
   const config = deps.config ?? UPDATE_CONFIG;
   const currentVersion = deps.currentVersion ?? APP_VERSION;
   const native = deps.native === undefined ? getNativeUpdater() : deps.native;
@@ -405,8 +405,13 @@ export const createUpdateService = (deps: UpdateServiceDeps = {}) => {
       if (!request.quiet) quietInFlight = false;
       return inFlight;
     }
-    if (state.phase === 'downloading' || state.installing)
-      return Promise.resolve(state);
+    if (state.phase === 'downloading') return Promise.resolve(state);
+    if (state.installing) {
+      // A manual check after returning from Android's package installer recovers
+      // if the OS never delivered a cancelled/failure callback.
+      if (request.quiet || installInFlight) return Promise.resolve(state);
+      setState({installing: false});
+    }
     inFlight = runCheck(Boolean(request.quiet)).finally(() => {
       inFlight = null;
     });
@@ -560,6 +565,12 @@ export const createUpdateService = (deps: UpdateServiceDeps = {}) => {
     await native?.markLaunchSuccessful().catch(() => undefined);
   };
 
+  /** Recovers UI state if the native package installer dialog was dismissed silently. */
+  const clearStaleInstall = (): UpdateState =>
+    state.installing && !installInFlight
+      ? setState({installing: false})
+      : state;
+
   return {
     getState,
     subscribe,
@@ -572,9 +583,19 @@ export const createUpdateService = (deps: UpdateServiceDeps = {}) => {
     canInstallApks,
     openInstallPermissionSettings,
     markLaunchSuccessful,
+    clearStaleInstall,
   };
 };
 
-export type UpdateService = ReturnType<typeof createUpdateService>;
+export type UpdateService = Omit<
+  ReturnType<typeof createUpdateServiceImpl>,
+  'clearStaleInstall'
+> & {
+  clearStaleInstall?: () => UpdateState;
+};
+
+export const createUpdateService = (
+  deps: UpdateServiceDeps = {},
+): UpdateService => createUpdateServiceImpl(deps);
 
 export const appUpdater: UpdateService = createUpdateService();

@@ -79,6 +79,7 @@ export const QuickChatPanel: React.FC<QuickChatPanelProps> = ({
   const [cardOpen, setCardOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [clearSignal, setClearSignal] = useState(0);
+  const [historySelectSignal, setHistorySelectSignal] = useState(0);
   const [hasConversationContent, setHasConversationContent] = useState(() =>
     userId
       ? quickChatController.getTranscript(userId).length > 0 ||
@@ -262,6 +263,7 @@ export const QuickChatPanel: React.FC<QuickChatPanelProps> = ({
       quickChatController.openHistorySession(userId, sessionId);
       setHistoryOpen(false);
       setCardOpen(false);
+      setHistorySelectSignal(n => n + 1);
     },
     [userId],
   );
@@ -460,14 +462,22 @@ export const QuickChatPanel: React.FC<QuickChatPanelProps> = ({
                 />
               </View>
             ) : null}
-            <View style={[styles.body, historyOpen && styles.hidden]}>
+            <View
+              style={[styles.body, historyOpen && styles.hidden]}
+              accessibilityElementsHidden={historyOpen}
+              importantForAccessibility={
+                historyOpen ? 'no-hide-descendants' : 'auto'
+              }
+            >
               <QuickChatConversation
                 userId={userId}
                 onlineMode={onlineOn}
                 onCardOpenChange={setCardOpen}
                 clearSignal={clearSignal}
                 activeSessionId={activeSessionId}
+                historySelectSignal={historySelectSignal}
                 onHasContentChange={setHasConversationContent}
+                hidden={historyOpen}
               />
             </View>
           </>

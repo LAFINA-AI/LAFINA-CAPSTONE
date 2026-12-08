@@ -25,9 +25,16 @@ export const MAX_CALLBACK_SNOOZE_MINUTES = 120;
 const LEAD_IN =
   /^(?:(?:hey|hi|okay|ok|um+|uh+|so|well|actually|yes|yeah|no|please|lafina)[,.!\s]+)*/i;
 
-/** "call me back at 8", "remind me again at 9", "ring me later tonight", "remind me in 15 minutes". */
+/** "call me back at 8", "remind me again at 9", "ring me later tonight", "remind me in half an hour". */
 const CALLBACK_RE =
-  /\b(?:call|ring|remind)\s+me\s+(?:back|again|later)\b|\b(?:call|ring)\s+(?:back|again)\b|\bremind\s+me\s+(?:in\s+\d+|at\s+\d)/i;
+  /\b(?:call|ring|remind)\s+me\s+(?:back|again|later)\b|\b(?:call|ring)\s+(?:back|again)\b|\bremind\s+me\s+(?:(?:in|after|for)\s+(?:\d{1,3}|a|an|half\s+an?|couple(?:\s+of)?|few|one|two|three|four|five|ten|fifteen|twenty|thirty|forty|fifty|sixty)\b|at\s+\d)/i;
+
+/**
+ * True when "remind me ..." introduces a brand-new subject ("remind me in 20 minutes to call mom"),
+ * rather than snoozing or moving this ringing reminder.
+ */
+const NEW_REMINDER_SUBJECT_RE =
+  /\bremind\s+me\b[^.!?\n]*\b(?:to\s+(?!(?:call\s+me|ring\s+me|remind\s+me|check\s+in|be\s+back)\b)[a-z]{2,}|about\s+(?!(?:this|it|that|the\s+reminder)\b)[a-z0-9]{2,})/i;
 
 const MOVE_VERB =
   /\b(?:move|moving|reschedule|postpone|push|shift|delay|bump|change|set|put|make)\b/i;
@@ -113,6 +120,9 @@ export const parseRingingReminderChange = (
       t,
     )
   )
+    return null;
+
+  if (NEW_REMINDER_SUBJECT_RE.test(t) && !/\b(?:this|that)\s+reminder\b/i.test(t))
     return null;
 
   const callback = CALLBACK_RE.test(t);

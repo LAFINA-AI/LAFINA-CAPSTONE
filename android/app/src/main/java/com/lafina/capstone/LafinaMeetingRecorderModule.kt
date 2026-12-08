@@ -54,6 +54,8 @@ class LafinaMeetingRecorderModule(
     }
     private var whisperContext = 0L
     private var whisperRelease: ScheduledFuture<*>? = null
+    @Volatile private var pendingHandoffTicket: MicrophoneLeaseRegistry.Ticket? = null
+    @Volatile private var pendingHandoffMeetingId: String? = null
     @Volatile private var importCancelled = false
 
     override fun getName(): String = "LafinaMeetingRecorder"
@@ -151,6 +153,9 @@ class LafinaMeetingRecorderModule(
             return
         }
         try {
+            LafinaMeetingService.cancelledBeforeStart.remove(safeMeetingId)
+            pendingHandoffMeetingId = safeMeetingId
+            pendingHandoffTicket = ticket
             LafinaMeetingService.leaseHandoff.offer(safeMeetingId, ticket)
             val intent = Intent(reactContext, LafinaMeetingService::class.java).apply {
                 action = LafinaMeetingService.ACTION_START
@@ -160,11 +165,21 @@ class LafinaMeetingRecorderModule(
             ContextCompat.startForegroundService(reactContext, intent)
             // Bounded, one-shot: if the service never claims the ticket, return it.
             mainHandler.postDelayed(
-                { LafinaMeetingService.leaseHandoff.abandon(ticket) },
+                {
+                    if (pendingHandoffTicket === ticket) {
+                        pendingHandoffTicket = null
+                        pendingHandoffMeetingId = null
+                    }
+                    LafinaMeetingService.leaseHandoff.abandon(ticket)
+                },
                 LEASE_HANDOFF_TIMEOUT_MS
             )
             promise.resolve(safeMeetingId)
         } catch (e: Exception) {
+            if (pendingHandoffTicket === ticket) {
+                pendingHandoffTicket = null
+                pendingHandoffMeetingId = null
+            }
             LafinaMeetingService.leaseHandoff.abandon(ticket)
             promise.reject("MEETING_START_ERROR", e.message, e)
         }
@@ -218,44 +233,93 @@ class LafinaMeetingRecorderModule(
         }
     }
 
-    private fun submitControl(promise: Promise, code: String, block: () -> Unit) {
+    private fun submitControl(promise: Promise, code: String, onRejected: (() -> Unit)? = null, block: () -> Unit) {
         if (controlExecutor.isShutdown) {
+            onRejected?.invoke()
             promise.reject(code, "Meeting recorder is shutting down.")
             return
         }
         try {
             controlExecutor.execute(block)
         } catch (e: java.util.concurrent.RejectedExecutionException) {
+            onRejected?.invoke()
             promise.reject(code, "Meeting recorder is shutting down.", e)
         }
     }
 
     private fun stopRecordingOwned(meetingId: String?, promise: Promise) {
+        // Nothing recording (or another meeting is active): resolve immediately without
+        // cold-starting LafinaMeetingService or hitting Android 12+ background start limits.
+        var matchingActive =
+            (LafinaMeetingService.isRunning &&
+                (meetingId == null || LafinaMeetingService.activeMeetingId == meetingId)) ||
+            (LafinaMeetingService.startingMeetingId != null &&
+                (meetingId == null || LafinaMeetingService.startingMeetingId == meetingId))
+        if (matchingActive) {
+            val pendingId = pendingHandoffMeetingId
+            if (meetingId == null || pendingId == meetingId) {
+                pendingHandoffTicket = null
+                pendingHandoffMeetingId = null
+            }
+        } else {
+            val pending = pendingHandoffTicket
+            val pendingId = pendingHandoffMeetingId
+            if (pending != null && (meetingId == null || pendingId == meetingId)) {
+                if (pendingHandoffTicket === pending) {
+                    pendingHandoffTicket = null
+                    pendingHandoffMeetingId = null
+                }
+                pendingId?.let { LafinaMeetingService.cancelledBeforeStart.add(it) }
+                val abandoned = LafinaMeetingService.leaseHandoff.abandon(pending)
+                if (!abandoned) {
+                    // The service already claimed the ticket: remove the marker so it cannot
+                    // leak if startRecordingInternal already passed its check, and re-evaluate.
+                    pendingId?.let { LafinaMeetingService.cancelledBeforeStart.remove(it) }
+                    matchingActive =
+                        (LafinaMeetingService.isRunning &&
+                            (meetingId == null || LafinaMeetingService.activeMeetingId == meetingId)) ||
+                        (LafinaMeetingService.startingMeetingId != null &&
+                            (meetingId == null || LafinaMeetingService.startingMeetingId == meetingId))
+                }
+            }
+        }
+        if (!matchingActive) {
+            val map = Arguments.createMap().apply {
+                putString("meetingId", meetingId ?: "")
+                putArray("chunkFiles", Arguments.createArray())
+                putArray("chunkDurationsMs", Arguments.createArray())
+            }
+            promise.resolve(map)
+            return
+        }
+
         val stopToken = if (meetingId != null) java.util.UUID.randomUUID().toString() else null
         if (stopToken != null) LafinaMeetingService.pendingStops.add(stopToken)
-        if (meetingId != null || LafinaMeetingService.isRunning) {
-            try {
-                val stopIntent = Intent(reactContext, LafinaMeetingService::class.java).apply {
-                    action = LafinaMeetingService.ACTION_STOP
-                    if (meetingId != null) putExtra(LafinaMeetingService.EXTRA_MEETING_ID, meetingId)
-                    if (stopToken != null) putExtra(LafinaMeetingService.EXTRA_STOP_TOKEN, stopToken)
-                }
-                reactContext.startService(stopIntent)
-            } catch (error: Exception) {
-                // Fall back to direct in-process stop signal when Android blocks background startService.
-                if (LafinaMeetingService.requestInProcessStop(meetingId)) {
-                    if (stopToken != null) LafinaMeetingService.pendingStops.remove(stopToken)
-                } else if (stopToken != null) {
-                    LafinaMeetingService.pendingStops.remove(stopToken)
-                    promise.reject("MEETING_STOP_ERROR", error.message, error)
-                    return
-                }
+        try {
+            val stopIntent = Intent(reactContext, LafinaMeetingService::class.java).apply {
+                action = LafinaMeetingService.ACTION_STOP
+                if (meetingId != null) putExtra(LafinaMeetingService.EXTRA_MEETING_ID, meetingId)
+                if (stopToken != null) putExtra(LafinaMeetingService.EXTRA_STOP_TOKEN, stopToken)
+            }
+            reactContext.startService(stopIntent)
+        } catch (error: Exception) {
+            // Fall back to direct in-process stop signal when Android blocks background startService.
+            if (LafinaMeetingService.requestInProcessStop(meetingId)) {
+                if (stopToken != null) LafinaMeetingService.pendingStops.remove(stopToken)
+            } else if (stopToken != null) {
+                LafinaMeetingService.pendingStops.remove(stopToken)
+                promise.reject("MEETING_STOP_ERROR", error.message, error)
+                return
             }
         }
 
         // Wait for service shutdown on the dedicated control executor so stopping or
         // signing out never stalls behind a long-running Whisper transcription job.
-        submitControl(promise, "MEETING_STOP_ERROR") {
+        submitControl(
+            promise,
+            "MEETING_STOP_ERROR",
+            onRejected = { if (stopToken != null) LafinaMeetingService.pendingStops.remove(stopToken) },
+        ) {
             try {
                 var waited = 0
                 val stillStopping = {
@@ -405,6 +469,11 @@ class LafinaMeetingRecorderModule(
     override fun invalidate() {
         importCancelled = true
         mainHandler.removeCallbacksAndMessages(null)
+        pendingHandoffTicket?.let { ticket ->
+            pendingHandoffTicket = null
+            pendingHandoffMeetingId = null
+            LafinaMeetingService.leaseHandoff.abandon(ticket)
+        }
         if (!transcribeExecutor.isShutdown) {
             try {
                 transcribeExecutor.execute { freeWhisperContext() }
@@ -413,7 +482,7 @@ class LafinaMeetingRecorderModule(
             transcribeExecutor.shutdown()
         }
         if (!controlExecutor.isShutdown) {
-            controlExecutor.shutdownNow()
+            controlExecutor.shutdown()
         }
         super.invalidate()
     }

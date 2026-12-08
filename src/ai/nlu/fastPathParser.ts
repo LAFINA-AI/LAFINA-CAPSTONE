@@ -419,7 +419,7 @@ export function normalizeSpeech(transcript: string): string {
 }
 
 const TAGLISH_MARKER =
-  /\b(?:paalala(?:han)?|ipaalala|dagdag(?:an)?|idagdag|i?lagay|ano(?:ng)?|bukas|mamaya(?:ng)?|ngayon(?:g)?|sakin|saakin|mag-?aral|mag-?review|bumili|magpasa|ipasa|maglinis|tapusin|alas|pa-?remind|i-?cancel|i-?delete|burahin|tanggalin|tapos\s+na|natapos|gisingin|gisingan|alarm\s+ko|i-?alarm|mag-?alarm|tuwing|araw-?araw|patayin|buksan|isara|i-?off|i-?on|free\s+ba|bakante\s+ba|lunes|martes|miyerkules|myerkules|huwebes|biyernes|sabado|linggo)\b|\bmay\s+\S+(?:\s+\S+)?\s+(?:ako|kami|tayo)\b/i;
+  /\b(?:paalala(?:han)?|ipaalala|dagdag(?:an)?|idagdag|i?lagay|ano(?:ng)?|bukas|mamaya(?:ng)?|ngayon(?:g)?|sakin|saakin|mag-?aral|mag-?review|bumili|magpasa|ipasa|maglinis|tapusin|alas|pa-?remind|pa-?remove|pa-?delete|pa-?cancel|i-?cancel|i-?delete|burahin|bura|alisin|tanggalin|lahat|ilipat|i-?move|i-?reschedule|palitan|baguhin|tapos\s+na|natapos|gisingin|gisingan|alarm\s+ko|i-?alarm|mag-?alarm|tuwing|araw-?araw|patayin|buksan|isara|i-?off|i-?on|free\s+ba|bakante\s+ba|lunes|martes|miyerkules|myerkules|huwebes|biyernes|sabado|linggo)\b|\bmay\s+\S+(?:\s+\S+)?\s+(?:ako|kami|tayo)\b/i;
 
 /** "gawa ka ng note: …": the note's own words stay exactly as said. */
 const TAGLISH_NOTE_FRAME =
@@ -505,10 +505,23 @@ export function translateTaglishCommand(text: string): string | null {
   );
   replace(/\stuwing\s+weekends?\b/g, ' on weekends');
   replace(/\s(?:araw-?araw|tuwing\s+araw)\b/g, ' every day');
-  // Removing or finishing an item named after the frame.
+  // Quantifiers and removing/moving/finishing items.
+  replace(/\slahat\s+(?:ng\s+|sa\s+)?(?:mga\s+)?/g, ' all my ');
   replace(
-    /\s(?:i-?cancel|i-?delete|burahin|tanggalin)\s+(?:mo\s+)?(?:na\s+)?(?:yung|ang)?\s*/g,
+    /\s(?:i-?cancel|i-?delete|pa-?cancel|pa-?delete|pa-?remove|burahin|alisin|tanggalin)\s+(?:mo\s+|na\s+|lang\s+)*(?:yung\s+|ang\s+|ng\s+|mga\s+)*(?=all\b|my\b|the\b)/g,
+    ' delete ',
+  );
+  replace(
+    /\s(?:i-?cancel|i-?delete|pa-?cancel|pa-?delete|pa-?remove|burahin|alisin|tanggalin)\s+(?:mo\s+|na\s+|lang\s+)*(?:yung\s+|ang\s+|ng\s+|mga\s+)?/g,
     ' delete my ',
+  );
+  replace(
+    /\s(?:ilipat|i-?move|i-?reschedule)\s+(?:mo\s+)?(?:na\s+)?(?:yung\s+|ang\s+|ng\s+|mga\s+)?/g,
+    ' move my ',
+  );
+  replace(
+    /\s(?:palitan|baguhin)\s+(?:mo\s+)?(?:yung\s+|ang\s+|ng\s+)?/g,
+    ' change my ',
   );
   replace(
     /^\s(?:tapos\s+na|natapos\s+(?:ko\s+)?na)\s+(?:yung\s+|ang\s+)?(.+?)\s*$/g,
@@ -2074,6 +2087,39 @@ export function parseAlarmCommand(
       return {...base, intent: 'list_alarms'};
     }
 
+    // Bulk alarm toggle/delete ("turn off all my alarms", "delete all alarms").
+    if (
+      /^(?:delete|remove|cancel|clear|erase|wipe|get\s+rid\s+of)\s+(?:out\s+)?(?:all(?:\s+of)?(?:\s+my|\s+the)?|every(?:\s+single)?)\s+alarms?$/i.test(
+        text,
+      )
+    ) {
+      return {
+        ...base,
+        intent: 'delete_alarm',
+        bulkScope: 'all_alarms',
+        title: 'All alarms',
+        targetTitle: 'All alarms',
+      };
+    }
+    const bulkToggleMatch =
+      /^(?:(?:turn|switch)\s+(off|on)\s+(?:all(?:\s+of)?(?:\s+my|\s+the)?|every(?:\s+single)?)\s+alarms?|(?:turn|switch)\s+(?:all(?:\s+of)?(?:\s+my|\s+the)?|every(?:\s+single)?)\s+alarms?\s+(?:back\s+)?(off|on)|(?:disable|enable|deactivate|activate|mute|silence)\s+(?:all(?:\s+of)?(?:\s+my|\s+the)?|every(?:\s+single)?)\s+alarms?)$/i.exec(
+        text,
+      );
+    if (bulkToggleMatch) {
+      const bulkEnabled =
+        bulkToggleMatch[1] === 'on' ||
+        bulkToggleMatch[2] === 'on' ||
+        /^(?:enable|activate)\b/i.test(text);
+      return {
+        ...base,
+        intent: 'toggle_alarm',
+        alarmEnabled: bulkEnabled,
+        bulkScope: 'all_alarms',
+        title: 'All alarms',
+        targetTitle: 'All alarms',
+      };
+    }
+
     // On or off: "turn off my 6am alarm", "turn my alarm off", "disable the gym alarm".
     let enabled: boolean | null = null;
     let descriptor = '';
@@ -2396,7 +2442,13 @@ function parseEnglishIntent(
   }
 
   // 2d. Overdue work ("show overdue tasks", "what am I behind on").
+  // Never steal mutation requests ("remove all of my overdue items", "mark overdue tasks done").
+  const hasOverdueMutationVerb =
+    /\b(?:clear|delete|remove|erase|wipe|cancel|drop|get\s+rid\s+of|clean\s+up|mark|complete|finish|check\s+off|tick\s+off|move|reschedule|push|shift|postpone|delay|update|edit)\b/i.test(
+      commandLower,
+    );
   if (
+    !hasOverdueMutationVerb &&
     /\b(?:overdue|past[\s-]+due|late)\s+(?:tasks?|to-?dos?|todos?|to\s+dos?|assignments?|homework|work|items?)\b|\b(?:tasks?|to-?dos?|todos?|assignments?|homework)\s+(?:(?:that\s+)?(?:are|is)\s+(?:still\s+)?)?(?:overdue|past\s+due|late)\b|\b(?:is\s+)?any(?:thing)?\s+(?:overdue|past\s+due)\b|\bwhat(?:'s|s|\s+is|\s+am\s+i)\s+(?:overdue|behind(?:\s+on)?)\b|\bam\s+i\s+behind\b|^(?:show|list|check)\s+(?:my\s+)?overdue\b/i.test(
       commandLower,
     )
@@ -2463,7 +2515,77 @@ function parseEnglishIntent(
     }
   }
 
-  // 2g. Bulk removal. Always a review card that lists every item first.
+  // 2g. Bulk removal & bulk actions. Always a review card that lists every item first.
+  const bulkOverdueDeleteMatch =
+    /^(?:clear|delete|remove|erase|wipe|cancel|get\s+rid\s+of|clean\s+up)\s+(?:out\s+)?(?:all\s+)?(?:of\s+)?(?:my\s+|the\s+)?(?:(?:all\s+)?(?:overdue|past[\s-]+due|late|missed)(?:\s+(tasks?|to-?dos?|todos?|to\s+dos?|assignments?|homework|work|reminders?|events?|items?|ones?|stuff|everything))?|(tasks?|to-?dos?|todos?|to\s+dos?|assignments?|homework|reminders?|items?)\s+(?:(?:that|which)\s+are\s+(?:still\s+)?)?(?:overdue|past[\s-]+due|late|missed))(?:\s+(?:please|now|for\s+me|lafina))*[.!?]*$/i.exec(
+      commandLower,
+    );
+  if (bulkOverdueDeleteMatch) {
+    const noun = (
+      bulkOverdueDeleteMatch[1] ||
+      bulkOverdueDeleteMatch[2] ||
+      ''
+    ).toLowerCase();
+    const entityType: CrudTargetEntityType = /reminder/.test(noun)
+      ? 'reminder'
+      : /task|to-?do|todo|assignment|homework/.test(noun)
+      ? 'task'
+      : 'any';
+    const label =
+      entityType === 'reminder'
+        ? 'Overdue reminders'
+        : entityType === 'task'
+        ? 'Overdue tasks'
+        : 'Overdue items';
+    return {
+      ...base,
+      intent: 'delete_task',
+      title: label,
+      targetTitle: label,
+      targetEntityType: entityType,
+      bulkScope: 'overdue_items',
+      category: 'Academic',
+      details: null,
+    };
+  }
+  if (
+    /^(?:mark|complete|finish|check\s+off|tick\s+off)\s+(?:all\s+)?(?:of\s+)?(?:my\s+|the\s+)?(?:overdue|past[\s-]+due|late)\s+(?:tasks?|to-?dos?|todos?|to\s+dos?|assignments?|homework|items?)(?:\s+(?:as\s+)?(?:done|complete|completed|finished))?(?:\s+(?:please|now|lafina))*[.!?]*$/i.test(
+      commandLower,
+    )
+  ) {
+    return {
+      ...base,
+      intent: 'update_task',
+      title: 'Overdue tasks',
+      targetTitle: 'Overdue tasks',
+      targetEntityType: 'task',
+      isCompleted: true,
+      bulkScope: 'overdue_items',
+      category: 'Academic',
+      details: null,
+    };
+  }
+  const bulkOverdueMoveMatch =
+    /^(?:move|reschedule|push|shift|postpone|delay)\s+(?:all\s+)?(?:of\s+)?(?:my\s+|the\s+)?(?:overdue|past[\s-]+due|late)\s+(?:tasks?|to-?dos?|todos?|to\s+dos?|assignments?|homework|items?)\s+(?:to|for)\s+(.+?)(?:\s+(?:please|lafina))*[.!?]*$/i.exec(
+      commandLower,
+    );
+  if (bulkOverdueMoveMatch) {
+    const dest = parseDateAndTime(bulkOverdueMoveMatch[1], referenceDate);
+    if (dest.date || dest.time) {
+      return {
+        ...base,
+        intent: 'update_task',
+        title: 'Overdue tasks',
+        targetTitle: 'Overdue tasks',
+        targetEntityType: 'task',
+        date: dest.date,
+        time: dest.time,
+        bulkScope: 'overdue_items',
+        category: 'Academic',
+        details: null,
+      };
+    }
+  }
   if (
     /^(?:clear|delete|remove|erase|wipe|get\s+rid\s+of)\s+(?:out\s+)?(?:all\s+)?(?:of\s+)?(?:my\s+|the\s+)?(?:completed|finished|done|checked(?:[\s-]+off)?|ticked(?:\s+off)?)\s+(?:tasks?|to-?dos?|todos?|to\s+dos?|items?)\b/i.test(
       commandLower,
@@ -2481,7 +2603,7 @@ function parseEnglishIntent(
     };
   }
   const bulkDateMatch =
-    /^(?:clear|delete|remove|cancel|erase|wipe)\s+(?:out\s+)?(?:(all|everything)\s+)?(?:(?:of\s+)?(?:my|the)\s+)?(?:(today|tomorrow|tonight|monday|tuesday|wednesday|thursday|friday|saturday|sunday)(?:'s|s)?\s+)?(events|appointments|time\s*blocks|blocks|classes|tasks|to-?dos|todos|plans|schedule|calendar|everything)\b(?:\s+(?:for|on)\s+)?(.*)$/i.exec(
+    /^(?:clear|delete|remove|cancel|erase|wipe)\s+(?:out\s+)?(?:(all|everything)\s+)?(?:(?:of\s+)?(?:my|the)\s+)?(?:(today|tomorrow|tonight|monday|tuesday|wednesday|thursday|friday|saturday|sunday)(?:'s|s)?\s+)?(events|appointments|time\s*blocks|blocks|classes|tasks|to-?dos|todos|reminders?|plans|schedule|calendar|everything)\b(?:\s+(?:for|on)\s+)?(.*)$/i.exec(
       commandLower,
     );
   if (bulkDateMatch) {
@@ -2502,12 +2624,14 @@ function parseEnglishIntent(
         ? 'event'
         : /block|class/.test(noun)
         ? 'time_block'
+        : /reminder/.test(noun)
+        ? 'reminder'
         : /task|to-?do|todo/.test(noun)
         ? 'task'
         : 'any';
       return {
         ...base,
-        intent: entity === 'task' ? 'delete_task' : 'delete_time_block',
+        intent: entity === 'task' || entity === 'reminder' ? 'delete_task' : 'delete_time_block',
         title: `Items on ${dt.date}`,
         targetTitle: `Items on ${dt.date}`,
         targetEntityType: entity,
@@ -2517,6 +2641,31 @@ function parseEnglishIntent(
         details: null,
       };
     }
+  }
+  const bulkAllTypeMatch =
+    /^(?:clear|delete|remove|erase|wipe|cancel|get\s+rid\s+of)\s+(?:out\s+)?(?:all\s+(?:of\s+)?(?:my\s+|the\s+)?|every\s+(?:single\s+)?)(tasks?|to-?dos?|todos?|to\s+dos?|reminders?|notes?)(?:\s+(?:please|now|for\s+me|lafina))*[.!?]*$/i.exec(
+      commandLower,
+    );
+  if (bulkAllTypeMatch) {
+    const noun = bulkAllTypeMatch[1].toLowerCase();
+    const isNote = /note/.test(noun);
+    const isReminder = /reminder/.test(noun);
+    const bulkScope = isNote
+      ? 'all_notes'
+      : isReminder
+      ? 'all_reminders'
+      : 'all_tasks';
+    const label = isNote ? 'All notes' : isReminder ? 'All reminders' : 'All tasks';
+    return {
+      ...base,
+      intent: isNote ? 'delete_note' : 'delete_task',
+      title: label,
+      targetTitle: label,
+      targetEntityType: isNote ? 'note' : isReminder ? 'reminder' : 'task',
+      bulkScope,
+      category: 'Academic',
+      details: null,
+    };
   }
 
   // 2h. Adding to an existing checklist or list note ("add rice to my
@@ -3275,7 +3424,7 @@ function parseEnglishIntent(
   const isExplicitNoteCreate =
     !targetsTodoList &&
     !isEarlyQuestionPhrase &&
-    (/\b(?:(?:create|add|make|take|save)\s+(?:(?:this|that)\s+)?(?:as\s+)?(?:a\s+|an\s+|new\s+|quick\s+)?notes?|(?:save|add)\s+to\s+(?:my\s+)?notes?|to\s+note\b|take\s+note\b|note\s+down|write\s+down|jot\s+down|(?:write|jot)\s+(?:a\s+|an\s+|new\s+|quick\s+)?notes?)\b/i.test(
+    (/\b(?:(?:create|add|make|take|save)\s+(?:(?:this|that)\s+)?(?:as\s+)?(?:a\s+|an\s+|new\s+|quick\s+)?notes?|(?:save|add)\s+to\s+(?:my\s+)?notes?|to\s+note\b|take\s+note\b|note\s+down|write\s+down|jot\s+down|isulat(?:\s+mo)?|(?:write|jot)\s+(?:a\s+|an\s+|new\s+|quick\s+)?notes?)\b/i.test(
       commandLower,
     ) ||
       /^(?:(?:new|to)\s+)?note(?::|\s+that\s+|\s+about\s+|\s+for\s+|\s+titled\s+|\s+called\s+|\s+to\s+|\s*:\s*)/i.test(
@@ -3327,7 +3476,7 @@ function parseEnglishIntent(
         '',
       )
       .replace(
-        /^(?:(?:create|add|make|take|save|write|jot)\s+(?:(?:this|that)\s+)?(?:as\s+)?(?:a\s+|an\s+|new\s+|quick\s+)?notes?|(?:save|add)\s+to\s+(?:my\s+)?notes?|to\s+note|take\s+note|note\s+down|write\s+down|jot\s+down|(?:new\s+)?notes?)\s*(?:(?:\b(?:that|about|for|regarding|on|saying|called|titled|named|to)\b)\s*)?[:\s,-]*/i,
+        /^(?:(?:create|add|make|take|save|write|jot)\s+(?:(?:this|that)\s+)?(?:as\s+)?(?:a\s+|an\s+|new\s+|quick\s+)?notes?|(?:save|add)\s+to\s+(?:my\s+)?notes?|to\s+note|take\s+note|note\s+down|write\s+down|jot\s+down|isulat(?:\s+mo)?(?:\s+(?:ito|na|sa\s+note))?|(?:new\s+)?notes?)\s*(?:(?:\b(?:that|about|for|regarding|on|saying|called|titled|named|to|na|ng)\b)\s*)?[:\s,-]*/i,
         '',
       )
       .replace(/^[\s,;:-]+|[\s,;:-]+$/g, '')

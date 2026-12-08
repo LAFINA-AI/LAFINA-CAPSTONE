@@ -29,9 +29,20 @@ const NUMBERS: Record<string, number> = {
   sixty: 60,
 };
 const duration = (text: string): number | null => {
+  const clean = text.trim();
+  if (/^(?:in |for )?(?:a |an )?half(?:\s+an?|\s+of\s+an?)?\s+hour$/i.test(clean)) {
+    return 30;
+  }
+  if (
+    /^(?:in |for )?(?:(?:an?|1|one)\s+and\s+(?:a\s+)?half\s+hours?|an?\s+hour\s+and\s+(?:a\s+)?half|1\.5\s+(?:hours?|hrs?))$/i.test(
+      clean,
+    )
+  ) {
+    return 90;
+  }
   const match =
     /^(?:in |for )?(.+?)\s+(?:more\s+)?(minutes?|mins?|hours?)(?: more)?$/.exec(
-      text,
+      clean,
     );
   if (!match) return null;
   const raw = match[1];
@@ -104,8 +115,17 @@ export const detectCallKeyword = (
     return {intent: 'acknowledge', minutes: null};
   if (/^(?:remind|call) (?:me|you)$/.test(text)) return null;
   const snoozeText = text.replace(/^no /, '');
+  // Allow explicit snooze/delay commands with optional trailing explanation ("snooze 10 minutes i'm in class").
+  const leadingExplicitSnooze =
+    /^(?:snooze(?:\s+(?:this reminder|the reminder|this|it))?|remind (?:me|you)(?: again)?|call (?:me|you)(?: back)?|postpone|push(?:\s+(?:this|it|that))?\s+back|delay(?:\s+(?:this|it|that))?(?:\s+by)?|wait)\s+(?:in |for )?(half(?:\s+an?)?\s+hour|an?\s+hour\s+and\s+(?:a\s+)?half|(?:an?|1|one)\s+and\s+(?:a\s+)?half\s+hours?|1\.5\s+(?:hours?|hrs?)|(?:\d{1,3}|a|an|one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|thirty|forty|fifty|sixty)\s+(?:more\s+)?(?:minutes?|mins?|hours?))\b/.exec(
+      snoozeText,
+    );
+  if (leadingExplicitSnooze) {
+    const minutes = duration(leadingExplicitSnooze[1]);
+    if (minutes !== null) return {intent: 'snooze', minutes};
+  }
   const snooze =
-    /^(?:snooz(?:e|ed)(?: (?:this reminder|the reminder|this|it))?|remind (?:me|you)(?: again)?|call (?:me|you)(?: back)?|postpone)(?: (.*))?$/.exec(
+    /^(?:snooz(?:e|ed)(?: (?:this reminder|the reminder|this|it))?|remind (?:me|you)(?: again)?|call (?:me|you)(?: back)?|postpone|push(?:\s+(?:this|it|that))?\s+back|delay(?:\s+(?:this|it|that))?(?:\s+by)?)(?: (.*))?$/.exec(
       snoozeText,
     );
   if (snooze) {

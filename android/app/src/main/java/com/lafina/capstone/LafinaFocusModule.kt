@@ -38,7 +38,7 @@ internal object FocusTimer {
         else if (nm.currentInterruptionFilter == NotificationManager.INTERRUPTION_FILTER_ALARMS)
           nm.setInterruptionFilter(p.getInt("previousFilter", NotificationManager.INTERRUPTION_FILTER_ALL))
       }
-    } catch (_: SecurityException) { /* Access can be revoked while a session runs. */ }
+    } catch (_: Exception) { /* Access can be revoked while a session runs. */ }
     finally { p.edit().putBoolean("silencing", false).commit() }
   }
   @Synchronized fun cancel(c: Context) {
@@ -62,15 +62,25 @@ internal object FocusTimer {
     return exact
   }
   @Synchronized fun schedule(c: Context, owner: String, deadline: Long, focus: Boolean, silence: Boolean): Boolean {
-    cancel(c)
     val p = prefs(c)
+    val alreadySilencing = p.getBoolean("silencing", false)
+    val savedPreviousFilter = p.getInt("previousFilter", NotificationManager.INTERRUPTION_FILTER_ALL)
+    val nm = c.getSystemService(NotificationManager::class.java)
+    val wantSilence = silence && focus && nm.isNotificationPolicyAccessGranted
+
+    // Cancel any prior alarm booking; only restore DND now if the new session
+    // does not want silence, so re-scheduling while silencing never re-reads
+    // INTERRUPTION_FILTER_ALARMS as previousFilter over async binder IPC.
+    c.getSystemService(AlarmManager::class.java).cancel(pending(c))
+    if (!wantSilence) restoreSilence(c)
+
     p.edit().putLong("deadline", deadline).putString("owner", owner).putBoolean("focus", focus).commit()
     val exact = bookAlarm(c, deadline)
-    val nm = c.getSystemService(NotificationManager::class.java)
-    if (silence && focus && nm.isNotificationPolicyAccessGranted) {
-      p.edit().putInt("previousFilter", nm.currentInterruptionFilter).putBoolean("silencing", true).commit()
+    if (wantSilence) {
+      val previousFilter = if (alreadySilencing) savedPreviousFilter else nm.currentInterruptionFilter
+      p.edit().putInt("previousFilter", previousFilter).putBoolean("silencing", true).commit()
       try { nm.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_ALARMS) }
-      catch (error: Exception) { cancel(c); throw error }
+      catch (_: Exception) { p.edit().putBoolean("silencing", false).commit() }
     }
     return exact
   }

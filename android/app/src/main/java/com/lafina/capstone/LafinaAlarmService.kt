@@ -100,6 +100,15 @@ class LafinaAlarmService : Service() {
 
     private fun postFallbackAlarmNotification(context: Context, request: RingRequest) {
       try {
+        fallbackRinging?.let { previous ->
+          if (!previous.isTest && previous.alarmId != request.alarmId) {
+            val now = System.currentTimeMillis()
+            markOneShotFinishedIfNeeded(context, previous.alarmId, previous.generation, now)
+            LafinaAlarms.recordEvent(
+                context,
+                AlarmEvent(previous.alarmId, AlarmEvent.TIMED_OUT, now, previous.generation))
+          }
+        }
         fallbackRinging = request
         createFallbackChannel(context)
         val fullScreen = PendingIntent.getActivity(
@@ -135,9 +144,11 @@ class LafinaAlarmService : Service() {
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setOngoing(true)
+            .setAutoCancel(false)
+            .setDeleteIntent(dismiss)
             .setFullScreenIntent(fullScreen, true)
             .setContentIntent(fullScreen)
-            .setAutoCancel(true)
             .addAction(0, "Dismiss", dismiss)
             .apply {
               if (snoozeMinutes != null) addAction(0, "Snooze $snoozeMinutes min", snooze)
@@ -227,6 +238,7 @@ class LafinaAlarmService : Service() {
   }
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    instance = this
     if (intent?.action != ACTION_RING) {
       if (ringing == null) {
         try {
@@ -258,7 +270,7 @@ class LafinaAlarmService : Service() {
         soundUri = intent.getStringExtra(EXTRA_SOUND),
         isTest = intent.getBooleanExtra(LafinaAlarms.EXTRA_IS_TEST, false))
     // A second alarm while one rings replaces it; the first counts as timed out.
-    val replacedPrevious = ringing != null
+    val previousFallback = fallbackRinging
     ringing?.let { previous ->
       if (!previous.isTest) {
         val now = System.currentTimeMillis()
@@ -268,13 +280,17 @@ class LafinaAlarmService : Service() {
       }
       stopSound()
     }
+    if (previousFallback != null && !previousFallback.isTest && previousFallback.alarmId != request.alarmId) {
+      val now = System.currentTimeMillis()
+      markOneShotFinishedIfNeeded(this, previousFallback.alarmId, previousFallback.generation, now)
+      LafinaAlarms.recordEvent(
+          this, AlarmEvent(previousFallback.alarmId, AlarmEvent.TIMED_OUT, now, previousFallback.generation))
+    }
     fallbackRinging = null
     ringing = request
-    if (replacedPrevious) {
-      try {
-        sendBroadcast(Intent(LafinaAlarms.ACTION_UPDATED).setPackage(packageName))
-      } catch (_: Exception) {
-      }
+    try {
+      sendBroadcast(Intent(LafinaAlarms.ACTION_UPDATED).setPackage(packageName))
+    } catch (_: Exception) {
     }
     createChannel(this)
     val notification = buildNotification(request)
@@ -545,12 +561,22 @@ class LafinaAlarmService : Service() {
   }
 
   override fun onDestroy() {
-    stopSound()
-    wakeLock?.let { if (it.isHeld) it.release() }
-    if (instance === this) {
+    val active = if (instance === this) {
+      val current = ringing
       ringing = null
       instance = null
+      current
+    } else {
+      null
     }
+    if (active != null && !active.isTest) {
+      val now = System.currentTimeMillis()
+      markOneShotFinishedIfNeeded(this, active.alarmId, active.generation, now)
+      LafinaAlarms.recordEvent(
+          this, AlarmEvent(active.alarmId, AlarmEvent.TIMED_OUT, now, active.generation))
+    }
+    stopSound()
+    wakeLock?.let { if (it.isHeld) it.release() }
     super.onDestroy()
   }
 }

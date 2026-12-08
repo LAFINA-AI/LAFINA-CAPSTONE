@@ -1,4 +1,8 @@
 import {detectCallKeyword} from './callCommand';
+import {
+  isEchoOfLine,
+  isHallucinatedSpeech,
+} from '../ai/stt/speechGhosts';
 export {detectCallKeyword} from './callCommand';
 import {DeviceEventEmitter} from 'react-native';
 import {remindersStore} from '../storage/remindersStore';
@@ -84,6 +88,7 @@ interface CallDispatcherSession {
   isResolving: boolean;
   externalVoice?: boolean;
   buttonsOnly?: boolean;
+  lastSpokenPrompt?: string | null;
 }
 
 interface EventSubscription {
@@ -334,9 +339,14 @@ const handleFailedAttempt = async (
 const processCallTranscript = async (
   session: CallDispatcherSession,
   transcript: string,
+  maxVadProbability?: number | null,
 ): Promise<void> => {
   if (!isCurrentSession(session)) return;
-  if (!transcript) {
+  if (
+    !transcript ||
+    isHallucinatedSpeech(transcript, maxVadProbability, 'keep') ||
+    isEchoOfLine(transcript, session.lastSpokenPrompt ?? null)
+  ) {
     await handleFailedAttempt(session);
     return;
   }
@@ -379,7 +389,11 @@ const processCallTranscript = async (
       disconnectCall(resolutionFromAction(action), session);
     } else if (isCurrentSession(session)) {
       session.isResolving = false;
-      await handleFailedAttempt(session);
+      if (/limit of .* snooze/i.test(action.message)) {
+        publishCallState('connected', action.message);
+      } else {
+        await handleFailedAttempt(session);
+      }
     }
   } catch (error) {
     console.error('[CallDispatcher] Voice response error:', error);
@@ -408,6 +422,7 @@ async function startAutomaticAttempt(
 
   // 1. Play prompt announcement and wait for it to finish playing
   if (prompt !== null) {
+    session.lastSpokenPrompt = prompt;
     try {
       publishCallState('speaking', prompt);
       const provider = session.speechProvider || defaultCallSpeechProvider;
@@ -475,7 +490,11 @@ async function startAutomaticAttempt(
       return;
     }
     publishSttMetric(result);
-    await processCallTranscript(session, result.transcript.trim());
+    await processCallTranscript(
+      session,
+      result.transcript.trim(),
+      result.maxVadProbability,
+    );
   } catch (error) {
     removeActiveCapture(capture);
     if (!isCurrentSession(session)) return;
@@ -781,6 +800,7 @@ export const retryOfflineVoice = (
   }
   session.voiceEnabled = true;
   session.retryCount = 0;
+  void startActiveCallSession(session.task).catch(() => undefined);
   void startAutomaticAttempt(session, null);
   return true;
 };

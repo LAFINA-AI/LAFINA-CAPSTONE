@@ -418,6 +418,7 @@ describe('Batch 2 card Edit buttons and inline-edit fixes', () => {
       ownerId: userId,
       screen: 'notes',
       notesTab: 'alarms',
+      entityId: 'alm-1',
     });
 
     expect(

@@ -32,6 +32,9 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const [rememberMe, setRememberMe] = useState(false);
   const mountedRef = useRef(true);
   const submittingRef = useRef(false);
+  const emailTouchedRef = useRef(false);
+  const passwordTouchedRef = useRef(false);
+  const rememberMeTouchedRef = useRef(false);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -46,16 +49,38 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     const saved = userStore.getRememberMe();
     if (saved.enabled) {
       setRememberMe(true);
-      if (saved.email) {
+      if (saved.email && !emailTouchedRef.current) {
         setEmail(saved.email);
       }
-      if (saved.password) {
-        setPassword(saved.password);
-      }
     }
+    let alive = true;
+    void userStore
+      .getRememberMeDecrypted()
+      .then(decrypted => {
+        if (!alive || !mountedRef.current || !decrypted.enabled) return;
+        if (!rememberMeTouchedRef.current) {
+          setRememberMe(true);
+        }
+        if (decrypted.email && !emailTouchedRef.current) {
+          setEmail(decrypted.email);
+        }
+        if (
+          decrypted.password &&
+          !emailTouchedRef.current &&
+          !passwordTouchedRef.current &&
+          !rememberMeTouchedRef.current
+        ) {
+          setPassword(decrypted.password);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
   }, []);
 
   const handleRememberMeToggle = () => {
+    rememberMeTouchedRef.current = true;
     setRememberMe(prev => !prev);
   };
 
@@ -85,10 +110,15 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       ) {
         // Persist or clear Remember Me on successful login
         if (rememberMe) {
-          userStore.setRememberMe(true, trimmedEmail.toLowerCase(), password);
+          await userStore.setRememberMeEncrypted(
+            true,
+            trimmedEmail.toLowerCase(),
+            password,
+          );
         } else {
           userStore.setRememberMe(false, null);
         }
+        if (!mountedRef.current) return;
 
         if (result.status === 'success') {
           syncWorker.performSync().catch(err => {
@@ -140,7 +170,10 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         label="Email"
         placeholder="student@ustp.edu.ph"
         value={email}
-        onChangeText={setEmail}
+        onChangeText={text => {
+          emailTouchedRef.current = true;
+          setEmail(text);
+        }}
         keyboardType="email-address"
         autoCapitalize="none"
         autoComplete="email"
@@ -153,7 +186,10 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         placeholder="••••••••"
         secureTextEntry={!showPassword}
         value={password}
-        onChangeText={setPassword}
+        onChangeText={text => {
+          passwordTouchedRef.current = true;
+          setPassword(text);
+        }}
         autoCapitalize="none"
         autoComplete="current-password"
         textContentType="password"

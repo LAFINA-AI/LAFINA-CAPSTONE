@@ -323,7 +323,7 @@ function SkillsContent(props: NotesScreenProps) {
                 }}
               />
             ) : route === 'gwa' ? (
-              <GwaSkill userId={props.userId} />
+              <GwaSkill key={props.userId} userId={props.userId} />
             ) : route === 'quiz' ? (
               <QuizSkill
                 userId={props.userId}

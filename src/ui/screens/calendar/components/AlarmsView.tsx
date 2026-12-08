@@ -89,6 +89,14 @@ interface AlarmsViewProps {
   /** Incrementing signal from the parent Tools header + button to open a new alarm. */
   createTrigger?: number;
   skillsPresentation?: boolean;
+  /** Optional deep-link request to highlight or edit a specific alarm. */
+  openAlarmRequest?: {
+    requestId: string;
+    alarmId: string;
+    openEditor?: boolean;
+  } | null;
+  /** Called once `openAlarmRequest` has been consumed so remounts do not replay it. */
+  onAlarmRequestHandled?: (requestId: string) => void;
 }
 
 interface HealthIssue {
@@ -340,6 +348,8 @@ export const AlarmsView: React.FC<AlarmsViewProps> = ({
   isGridView,
   createTrigger,
   skillsPresentation = false,
+  openAlarmRequest = null,
+  onAlarmRequestHandled,
 }) => {
   const {colors, modernPalette} = useTheme();
   const schedulePalette = useSchedulePalette();
@@ -443,6 +453,40 @@ export const AlarmsView: React.FC<AlarmsViewProps> = ({
       highlightTimerRef.current = null;
     }, 2000);
   }, []);
+
+  const handledAlarmRequestRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (
+      !openAlarmRequest ||
+      handledAlarmRequestRef.current === openAlarmRequest.requestId
+    ) {
+      return;
+    }
+    handledAlarmRequestRef.current = openAlarmRequest.requestId;
+    onAlarmRequestHandled?.(openAlarmRequest.requestId);
+    try {
+      const list = alarmsStore.list(userId);
+      setAlarms(list);
+      const found = list.find(item => item.id === openAlarmRequest.alarmId);
+      if (found) {
+        triggerArrivalHighlight(found.id);
+        if (openAlarmRequest.openEditor) {
+          setEditing(found);
+          setEditorOpen(true);
+        }
+      } else {
+        Alert.alert(
+          'Alarm unavailable',
+          'This alarm is no longer available for this account.',
+        );
+      }
+    } catch {
+      Alert.alert(
+        'Alarm unavailable',
+        'Could not read this alarm. Please try again.',
+      );
+    }
+  }, [onAlarmRequestHandled, openAlarmRequest, triggerArrivalHighlight, userId]);
 
   useEffect(() => {
     if (

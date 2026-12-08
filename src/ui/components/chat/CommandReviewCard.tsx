@@ -1,6 +1,7 @@
 import React, {useEffect, useState} from 'react';
 import {
   ActivityIndicator,
+  ScrollView,
   StyleSheet,
   Text,
   TouchableOpacity,
@@ -175,7 +176,11 @@ export const CommandReviewCard: React.FC<CommandReviewCardProps> = ({
           style={[styles.kicker, {color: accent}]}
           accessibilityRole="header"
         >
-          {editing ? 'Edit draft' : 'Review before saving'}
+          {editing
+            ? 'Edit draft'
+            : proposal.destructive
+            ? 'Review before deleting'
+            : 'Review before saving'}
         </Text>
       </View>
       <Text
@@ -215,7 +220,17 @@ export const CommandReviewCard: React.FC<CommandReviewCardProps> = ({
               ]}
               testID={`${testIDPrefix}-details`}
             >
-              {proposal.details.map(renderDetailLine)}
+              {proposal.details.length > 6 ? (
+                <ScrollView
+                  style={styles.detailsScroll}
+                  nestedScrollEnabled={true}
+                  showsVerticalScrollIndicator={true}
+                >
+                  {proposal.details.map(renderDetailLine)}
+                </ScrollView>
+              ) : (
+                proposal.details.map(renderDetailLine)
+              )}
             </View>
           ) : null}
           {proposal.assumptions.length > 0 ? (
@@ -325,8 +340,9 @@ export const CommandReviewCard: React.FC<CommandReviewCardProps> = ({
           ) : (
             <>
               <Text style={[styles.footnote, themed.secondaryText]}>
-                Nothing is saved until you confirm. This review expires in 30
-                minutes.
+                {proposal.destructive
+                  ? 'Nothing is removed until you confirm. This review expires in 30 minutes.'
+                  : 'Nothing is saved until you confirm. This review expires in 30 minutes.'}
               </Text>
               <View style={styles.buttonRow}>
                 {canEdit ? (
@@ -447,6 +463,9 @@ const styles = StyleSheet.create({
     paddingVertical: Spacing.sm,
     marginTop: Spacing.xxs,
     gap: Spacing.xs,
+  },
+  detailsScroll: {
+    maxHeight: 200,
   },
   detailLine: {
     lineHeight: 21,

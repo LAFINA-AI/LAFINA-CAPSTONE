@@ -73,6 +73,7 @@ import {applyAlarmOperation, buildAlarmDraft} from './alarmReview';
 import type {AlarmOperation} from './alarmReview';
 import type {RingingCallContext} from './intentRoutes';
 import type {
+  BulkScope,
   CrudTargetEntityType,
   ParsedIntentType,
   ValidatedIntent,
@@ -158,13 +159,27 @@ type PlannedOperation =
       reminder: PlannedReminder;
     }
   | {
-      /** Several removals shown together on one card ("clear completed tasks"). */
+      /** Several removals shown together on one card ("clear completed tasks", "remove all overdue items"). */
       op: 'delete_many';
       label: string;
       items: ReadonlyArray<{
         target: TargetRef;
         cascadeReminderIds: readonly string[];
       }>;
+    }
+  | {
+      /** Bulk task completion ("mark all overdue tasks done"). */
+      op: 'complete_many';
+      label: string;
+      items: ReadonlyArray<{target: TargetRef}>;
+    }
+  | {
+      /** Bulk task reschedule ("move all overdue tasks to tomorrow"). */
+      op: 'reschedule_many';
+      label: string;
+      date: string | null;
+      time: string | null;
+      items: ReadonlyArray<{target: TargetRef}>;
     }
   | {
       op: 'create_reminder';
@@ -354,11 +369,16 @@ export type ConfirmResult =
 export interface PrepareOptions {
   referenceDate?: Date;
   surface?: ReviewSurface;
-  /** Identity of a ringing reminder call; makes `reschedule` target exactly that reminder. */
+  /** Identity of a ringing reminder call; makes `reschedule`/`snooze`/`acknowledge` target exactly that reminder. */
   ringingCall?: RingingCallContext | null;
-  /** Explicit inline-editor clearing of an existing task's due date or time. */
+  /** Explicit inline-editor clearing of an existing task's due date, time, or notes. */
   clearDueDate?: boolean;
   clearDueTime?: boolean;
+  clearNotes?: boolean;
+  /** Explicit inline-editor clearing of an existing alarm's label. */
+  clearAlarmLabel?: boolean;
+  /** Exact target ID for inline edits of an already-resolved update proposal. */
+  targetId?: string;
 }
 
 interface PendingReview {
@@ -492,7 +512,7 @@ interface CleanIntent {
   isPinned: boolean | null;
   newCategory: string | null;
   checklistItems: string[] | null;
-  bulkScope: 'completed_tasks' | 'date_items' | null;
+  bulkScope: BulkScope | null;
   leadMinutes: number | null;
   deliveryStyle: ReminderDeliveryStyle;
   hasExplicitDeliveryStyle: boolean;
@@ -553,7 +573,12 @@ const cleanIntent = (intent: ValidatedIntent): CleanIntent => {
       : null,
     bulkScope:
       intent.bulkScope === 'completed_tasks' ||
-      intent.bulkScope === 'date_items'
+      intent.bulkScope === 'overdue_items' ||
+      intent.bulkScope === 'date_items' ||
+      intent.bulkScope === 'all_tasks' ||
+      intent.bulkScope === 'all_reminders' ||
+      intent.bulkScope === 'all_alarms' ||
+      intent.bulkScope === 'all_notes'
         ? intent.bulkScope
         : null,
     leadMinutes: cleanMinutes(intent.leadMinutes, 7 * 24 * 60),
@@ -2071,8 +2096,13 @@ const planReminderChanges = (
 
 const MAX_BULK_ITEMS = 50;
 
-/** "clear completed tasks", "delete tomorrow's events": one card lists every item. */
-const buildBulkDelete = (userId: string, c: CleanIntent): BuildResult => {
+/** "clear completed tasks", "remove all overdue items", "delete tomorrow's events": one card lists every item. */
+const buildBulkDelete = (
+  userId: string,
+  c: CleanIntent,
+  today: string,
+  referenceDate: Date,
+): BuildResult => {
   let candidates: Candidate[];
   let label: string;
   if (c.bulkScope === 'completed_tasks') {
@@ -2080,6 +2110,56 @@ const buildBulkDelete = (userId: string, c: CleanIntent): BuildResult => {
       candidate => candidate.task?.isCompleted === true,
     );
     label = 'completed tasks';
+  } else if (c.bulkScope === 'overdue_items') {
+    const taskCandidates =
+      c.targetEntityType === 'reminder'
+        ? []
+        : loadCandidates(userId, ['task']).filter(
+            candidate =>
+              candidate.task?.isCompleted !== true &&
+              Boolean(candidate.date && candidate.date < today),
+          );
+    // Avoid double-deleting a reminder already cascaded by its overdue task.
+    const cascadedReminderIds = new Set<string>();
+    for (const candidate of taskCandidates) {
+      const linked = remindersForSource(
+        db,
+        userId,
+        'task',
+        candidate.id,
+        candidate.title,
+        ['pending', 'snoozed', 'triggered'],
+      );
+      for (const row of linked) cascadedReminderIds.add(row.id);
+    }
+    const nowMs = referenceDate.getTime();
+    const reminderCandidates =
+      c.targetEntityType === 'task'
+        ? []
+        : loadCandidates(userId, ['reminder']).filter(candidate => {
+            if (cascadedReminderIds.has(candidate.id)) return false;
+            const triggerMs = candidate.reminder?.triggerAt
+              ? Date.parse(candidate.reminder.triggerAt)
+              : NaN;
+            if (Number.isFinite(triggerMs) && triggerMs < nowMs) return true;
+            return Boolean(candidate.date && candidate.date < today);
+          });
+    candidates = [...taskCandidates, ...reminderCandidates];
+    label =
+      c.targetEntityType === 'reminder'
+        ? 'overdue reminders'
+        : c.targetEntityType === 'task'
+        ? 'overdue tasks'
+        : 'overdue items';
+  } else if (c.bulkScope === 'all_tasks') {
+    candidates = loadCandidates(userId, ['task']);
+    label = 'tasks';
+  } else if (c.bulkScope === 'all_reminders') {
+    candidates = loadCandidates(userId, ['reminder']);
+    label = 'reminders';
+  } else if (c.bulkScope === 'all_notes') {
+    candidates = loadCandidates(userId, ['note']);
+    label = 'notes';
   } else {
     if (!c.date) {
       return {
@@ -2095,6 +2175,8 @@ const buildBulkDelete = (userId: string, c: CleanIntent): BuildResult => {
         ? ['event']
         : c.targetEntityType === 'time_block'
         ? ['time_block']
+        : c.targetEntityType === 'reminder'
+        ? ['reminder']
         : c.targetEntityType === 'task'
         ? ['task']
         : ['event', 'time_block', 'task'];
@@ -2110,6 +2192,8 @@ const buildBulkDelete = (userId: string, c: CleanIntent): BuildResult => {
         ? 'events'
         : c.targetEntityType === 'time_block'
         ? 'time blocks'
+        : c.targetEntityType === 'reminder'
+        ? 'reminders'
         : c.targetEntityType === 'task'
         ? 'tasks'
         : 'items';
@@ -2179,14 +2263,52 @@ const buildBulkDelete = (userId: string, c: CleanIntent): BuildResult => {
   };
 };
 
-const buildDelete = (userId: string, c: CleanIntent): BuildResult => {
-  if (c.bulkScope) return buildBulkDelete(userId, c);
+const buildDelete = (
+  userId: string,
+  c: CleanIntent,
+  today: string,
+  referenceDate: Date,
+  ringingCall?: RingingCallContext | null,
+): BuildResult => {
+  if (c.bulkScope) return buildBulkDelete(userId, c, today, referenceDate);
   const query: TargetQuery = {
     title: c.targetTitle || c.title,
     date: c.date,
     time: c.targetTime || c.time,
     endTime: c.endTime,
   };
+  // During an active reminder call, "delete this reminder" / "cancel it"
+  // targets the ringing reminder rather than the most recently created item.
+  if (
+    ringingCall &&
+    (!query.title || isRecentReference(query.title)) &&
+    (c.targetEntityType === 'reminder' || c.targetEntityType === 'any')
+  ) {
+    const candidate = loadCandidates(userId, ['reminder']).find(
+      cand => cand.id === ringingCall.reminderId,
+    );
+    if (candidate) {
+      const when = describeWhen(candidate);
+      const details: string[] = [];
+      if (when) details.push(`When: ${when}.`);
+      details.push('Only this reminder is removed; nothing else changes.');
+      return {
+        draft: {
+          heading: `Delete ${TYPE_LABELS.reminder}`,
+          title: candidate.title,
+          details,
+          assumptions: [],
+          warnings: [],
+          destructive: true,
+          operation: {
+            op: 'delete_item',
+            target: refOf(candidate),
+            cascadeReminderIds: [],
+          },
+        },
+      };
+    }
+  }
   let stages: TargetType[][];
   let primary: TargetType[];
   let label: string;
@@ -2371,12 +2493,90 @@ const buildScheduleItemUpdate = (
   };
 };
 
+const buildBulkUpdate = (
+  userId: string,
+  c: CleanIntent,
+  today: string,
+): BuildResult => {
+  const candidates = loadCandidates(userId, ['task']).filter(
+    candidate =>
+      candidate.task?.isCompleted !== true &&
+      Boolean(candidate.date && candidate.date < today),
+  );
+  if (candidates.length === 0) {
+    return {
+      result: {
+        status: 'clarify',
+        reply: 'You have no overdue tasks. Nothing was changed.',
+        candidates: [],
+      },
+    };
+  }
+  const shown = candidates.slice(0, MAX_BULK_ITEMS);
+  const items = shown.map(candidate => ({target: refOf(candidate)}));
+  const warnings =
+    candidates.length > MAX_BULK_ITEMS
+      ? [
+          `Only the first ${MAX_BULK_ITEMS} of ${candidates.length} are included. Ask again for the rest.`,
+        ]
+      : [];
+  const taskLines = shown.map(candidate => {
+    const when = describeWhen(candidate);
+    return `• Task ${quote(candidate.title)}${when ? ` (${when})` : ''}`;
+  });
+  if (c.rawIsCompleted === true) {
+    return {
+      draft: {
+        heading: `Complete ${shown.length}`,
+        title: 'overdue tasks',
+        details: taskLines,
+        assumptions: [],
+        warnings,
+        destructive: false,
+        operation: {op: 'complete_many', label: 'overdue tasks', items},
+      },
+    };
+  }
+  const whenParts = [
+    c.date ? friendlyDate(c.date) : null,
+    c.time ? format12HourTime(c.time) : null,
+  ].filter(Boolean);
+  return {
+    draft: {
+      heading: `Move ${shown.length}`,
+      title: 'overdue tasks',
+      details: [
+        ...(whenParts.length ? [`New due: ${whenParts.join(' at ')}.`] : []),
+        ...taskLines,
+      ],
+      assumptions: [],
+      warnings,
+      destructive: false,
+      operation: {
+        op: 'reschedule_many',
+        label: 'overdue tasks',
+        date: c.date,
+        time: c.time,
+        items,
+      },
+    },
+  };
+};
+
 const buildUpdate = (
   userId: string,
   c: CleanIntent,
   today: string,
-  clearFlags?: {clearDueDate?: boolean; clearDueTime?: boolean},
+  clearFlags?: {
+    clearDueDate?: boolean;
+    clearDueTime?: boolean;
+    clearNotes?: boolean;
+    targetId?: string;
+  },
 ): BuildResult => {
+  if (c.intent === 'update_task' && c.bulkScope === 'overdue_items') {
+    return buildBulkUpdate(userId, c, today);
+  }
   const queryTitle = c.targetTitle || c.title;
   const query: TargetQuery = {
     title: queryTitle,
@@ -2385,8 +2585,24 @@ const buildUpdate = (
     endTime: null,
   };
 
+  const resolveForUpdate = (
+    types: readonly TargetType[],
+    primary: readonly TargetType[],
+  ) => {
+    if (clearFlags?.targetId) {
+      const exact = loadCandidates(userId, types).find(
+        cand => cand.id === clearFlags.targetId,
+      );
+      if (exact) {
+        return {kind: 'one' as const, candidate: exact, viaRecent: false};
+      }
+      return {kind: 'none' as const};
+    }
+    return resolveTarget(userId, types, primary, query);
+  };
+
   if (c.intent === 'update_note') {
-    const resolution = resolveTarget(userId, ['note'], ['note'], query);
+    const resolution = resolveForUpdate(['note'], ['note']);
     if (resolution.kind === 'ambiguous')
       return {
         result: clarifyAmbiguous(queryTitle || 'that', resolution.candidates),
@@ -2400,7 +2616,9 @@ const buildUpdate = (
         ? c.checklistItems.map(item => `- [ ] ${item}`).join('\n')
         : null;
     const incomingText = checklistAddition || c.details;
-    const body = incomingText
+    const body = clearFlags?.clearNotes
+      ? ''
+      : incomingText
       ? c.appendToNote && note.body
         ? `${note.body}\n${incomingText}`
         : incomingText
@@ -2433,7 +2651,9 @@ const buildUpdate = (
       details.push(`Category: ${nextCategory}.`);
     if (body !== note.body) {
       details.push(
-        c.appendToNote
+        body === ''
+          ? 'Clear the note text.'
+          : c.appendToNote
           ? `Add text: ${incomingText}`
           : `Replace the text with: ${incomingText}`,
       );
@@ -2475,12 +2695,7 @@ const buildUpdate = (
   if (c.intent === 'update_time_block') {
     const primary: TargetType[] =
       c.targetEntityType === 'event' ? ['event'] : ['time_block'];
-    const resolution = resolveTarget(
-      userId,
-      ['time_block', 'event'],
-      primary,
-      query,
-    );
+    const resolution = resolveForUpdate(['time_block', 'event'], primary);
     if (resolution.kind === 'ambiguous') {
       return {
         result: clarifyAmbiguous(
@@ -2511,7 +2726,7 @@ const buildUpdate = (
     c.targetEntityType === 'any' && !c.isCompleted
       ? ['task', 'event', 'time_block']
       : ['task'];
-  const resolution = resolveTarget(userId, types, ['task'], query);
+  const resolution = resolveForUpdate(types, ['task']);
   if (resolution.kind === 'ambiguous') {
     return {
       result: clarifyAmbiguous(
@@ -2639,10 +2854,11 @@ const buildUpdate = (
   }
   const nextPriority = c.priority || task.priority;
   const nextCategory = c.newCategory || task.category;
-  const nextNotes =
-    c.details !== null && c.details !== undefined
-      ? c.details
-      : task.notes ?? null;
+  const nextNotes = clearFlags?.clearNotes
+    ? null
+    : c.details !== null && c.details !== undefined
+    ? c.details
+    : task.notes ?? null;
   if (
     title === task.title &&
     dueDate === (task.dueDate || null) &&
@@ -2680,8 +2896,9 @@ const buildUpdate = (
     details.push(`Priority: ${nextPriority}.`);
   if (nextCategory !== task.category)
     details.push(`Category: ${nextCategory}.`);
-  if (nextNotes !== (task.notes ?? null) && nextNotes)
-    details.push(`Notes: ${nextNotes}`);
+  if (nextNotes !== (task.notes ?? null)) {
+    details.push(nextNotes ? `Notes: ${nextNotes}` : 'Clear notes.');
+  }
   details.push(
     dueDate
       ? `Due: ${friendlyDate(dueDate)}${
@@ -2834,7 +3051,7 @@ const buildReminderAction = (
   const found = resolveReminder(
     userId,
     c,
-    c.intent === 'reschedule' ? ringingCall : null,
+    ringingCall ?? null,
     action,
   );
   if ('result' in found) return {result: found.result};
@@ -2843,7 +3060,7 @@ const buildReminderAction = (
   const assumptions = found.viaRecent ? [recentAssumption(candidate)] : [];
   const ref = refOf(candidate);
   const generation =
-    c.intent === 'reschedule' && ringingCall
+    ringingCall && ringingCall.reminderId === reminder.id
       ? ringingCall.generation
       : generationOf(reminder.id);
 
@@ -3073,6 +3290,7 @@ export const formatResolvedReviewContent = (content: string): string =>
 
 const extractEditableFields = (
   op: PlannedOperation,
+  ownerId?: string,
 ): EditableProposalFields | null => {
   switch (op.op) {
     case 'create_task':
@@ -3246,21 +3464,26 @@ const extractEditableFields = (
         supportsCategory: false,
         supportsDetails: false,
       });
-    case 'update_task':
+    case 'update_task': {
+      const storedTask = ownerId
+        ? tasksStore.getAllTasks(ownerId).find(t => t.id === op.target.id)
+        : undefined;
       return Object.freeze({
         title: op.title,
         date: op.dueDate,
         time: op.dueTime,
         endTime: null,
         durationMinutes: null,
-        category: op.category ?? null,
-        details: op.notes ?? null,
+        category: op.category ?? storedTask?.category ?? null,
+        details:
+          op.notes !== undefined ? op.notes : storedTask?.notes ?? null,
         supportsDate: true,
         supportsTime: true,
         supportsEndTime: false,
         supportsCategory: true,
         supportsDetails: true,
       });
+    }
     case 'update_schedule_item':
       return Object.freeze({
         title: op.title,
@@ -3276,14 +3499,17 @@ const extractEditableFields = (
         supportsCategory: false,
         supportsDetails: false,
       });
-    case 'update_note':
+    case 'update_note': {
+      const storedNote = ownerId
+        ? notesStore.getAll(ownerId).find(n => n.id === op.target.id)
+        : undefined;
       return Object.freeze({
         title: op.title,
         date: null,
         time: null,
         endTime: null,
         durationMinutes: null,
-        category: op.category ?? null,
+        category: op.category ?? storedNote?.category ?? null,
         details: op.body,
         supportsDate: false,
         supportsTime: false,
@@ -3291,6 +3517,7 @@ const extractEditableFields = (
         supportsCategory: true,
         supportsDetails: true,
       });
+    }
     default:
       return null;
   }
@@ -3420,7 +3647,13 @@ export const prepareReviewedCommand = (
       case 'delete_task':
       case 'delete_time_block':
       case 'delete_note':
-        built = buildDelete(userId, clean);
+        built = buildDelete(
+          userId,
+          clean,
+          today,
+          new Date(nowMs),
+          options.ringingCall,
+        );
         break;
       case 'update_task':
       case 'update_time_block':
@@ -3428,6 +3661,8 @@ export const prepareReviewedCommand = (
         built = buildUpdate(userId, clean, today, {
           clearDueDate: options.clearDueDate,
           clearDueTime: options.clearDueTime,
+          clearNotes: options.clearNotes,
+          targetId: options.targetId,
         });
         break;
       case 'acknowledge':
@@ -3445,12 +3680,13 @@ export const prepareReviewedCommand = (
             intent: clean.intent,
             title: clean.title,
             targetTitle: clean.targetTitle,
-            newTitle: clean.newTitle,
+            newTitle: options.clearAlarmLabel ? '' : clean.newTitle,
             date: clean.date,
             time: clean.time,
             targetTime: clean.targetTime,
             recurrenceRule: clean.recurrenceRule,
             alarmEnabled: clean.alarmEnabled,
+            bulkScope: clean.bulkScope === 'all_alarms' ? 'all_alarms' : null,
           },
           new Date(nowMs),
         );
@@ -3535,7 +3771,7 @@ export const prepareReviewedCommand = (
       warnings: Object.freeze([...draft.warnings]),
       destructive: draft.destructive,
       expiresAt,
-      draftFields: extractEditableFields(draft.operation),
+      draftFields: extractEditableFields(draft.operation, userId),
       reminderDelivery,
       reply: composeReply(draft),
     });
@@ -3763,7 +3999,9 @@ const applyOperation = (
     case 'create_alarm':
     case 'update_alarm':
     case 'toggle_alarm':
-    case 'delete_alarm': {
+    case 'delete_alarm':
+    case 'toggle_many_alarms':
+    case 'delete_many_alarms': {
       const done = applyAlarmOperation(tx, ownerId, op);
       if (done.status === 'stale') throw new ReviewRefusedError('stale');
       if (done.status === 'expired')
@@ -4211,6 +4449,13 @@ const applyOperation = (
         else if (target.type === 'time_block')
           timeBlocksStore.delete(target.id, tx);
         else if (target.type === 'note') notesStore.delete(target.id, tx);
+        else if (target.type === 'reminder') {
+          remindersStore.deleteReminder(target.id, tx);
+          tx.afterCommit?.(() => {
+            cancelReminderAlarm(target.id).catch(() => undefined);
+            finishNativeIncomingCall(target.id).catch(() => undefined);
+          });
+        }
         removed += 1;
       }
       return {
@@ -4219,6 +4464,43 @@ const applyOperation = (
         entityId: null,
         reminderId: null,
         reply: `Removed ${removed} ${op.label}.`,
+      };
+    }
+    case 'complete_many': {
+      let updated = 0;
+      for (const item of op.items) {
+        verifyTarget(tx, item.target, ownerId);
+        tasksStore.updateTask({id: item.target.id, isCompleted: true}, tx);
+        updated += 1;
+      }
+      return {
+        operation: op.op,
+        entityType: 'task',
+        entityId: op.items[0]?.target.id ?? null,
+        reminderId: null,
+        reply: `Marked ${updated} ${op.label} as completed.`,
+      };
+    }
+    case 'reschedule_many': {
+      let updated = 0;
+      for (const item of op.items) {
+        verifyTarget(tx, item.target, ownerId);
+        tasksStore.updateTask(
+          {
+            id: item.target.id,
+            ...(op.date ? {dueDate: op.date} : {}),
+            ...(op.time ? {dueTime: op.time} : {}),
+          },
+          tx,
+        );
+        updated += 1;
+      }
+      return {
+        operation: op.op,
+        entityType: 'task',
+        entityId: op.items[0]?.target.id ?? null,
+        reminderId: null,
+        reply: `Moved ${updated} ${op.label}.`,
       };
     }
     case 'create_note': {
@@ -5040,7 +5322,7 @@ export const editReviewedCommand = (
       reply: 'That draft is no longer available. Nothing was changed.',
     };
   }
-  const fields = extractEditableFields(current.operation);
+  const fields = extractEditableFields(current.operation, ownerId);
   if (!fields) {
     return {
       status: 'invalid',
@@ -5189,7 +5471,11 @@ export const editReviewedCommand = (
         isValid: true,
         recurrenceRule: repeatDaysToRrule(op.repeatDays),
       },
-      {surface: current.proposal.surface, referenceDate},
+      {
+        surface: current.proposal.surface,
+        referenceDate,
+        clearAlarmLabel: op.op === 'update_alarm' && nextTitle === '',
+      },
     );
     if (result.status === 'proposal') {
       current.state = 'cancelled';
@@ -5309,11 +5595,11 @@ export const editReviewedCommand = (
     if (
       !Number.isFinite(nextMinutes) ||
       nextMinutes < 1 ||
-      nextMinutes > 180
+      nextMinutes > 120
     ) {
       return {
         status: 'invalid',
-        reply: 'Please enter a snooze length between 1 and 180 minutes.',
+        reply: 'Please enter a snooze length between 1 and 120 minutes.',
       };
     }
     const result = prepareReviewedCommand(
@@ -5442,6 +5728,11 @@ export const editReviewedCommand = (
       referenceDate,
       clearDueDate: op.op === 'update_task' && nextDate === null,
       clearDueTime: op.op === 'update_task' && nextTime === null,
+      clearNotes:
+        (op.op === 'update_task' && nextDetails === null) ||
+        (op.op === 'update_note' &&
+          (nextDetails === null || nextDetails === '')),
+      ...(isUpdate && 'target' in op ? {targetId: op.target.id} : {}),
     },
   );
   if (result.status === 'proposal') {

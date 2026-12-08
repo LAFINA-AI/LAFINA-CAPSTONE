@@ -1,4 +1,5 @@
 import {generateId} from '../utils';
+import {secureKeystore} from '../utils/keystore';
 import {db, DatabaseTransaction} from './database';
 import {
   hashPassword,
@@ -640,7 +641,9 @@ export const userStore = {
     }
   },
 
-  // ponytail: remember password alongside email when Remember Me is enabled
+  // Remember Me: never persist plaintext passwords in SQLite. Sync getters/setters
+  // handle enabled + email only; encrypted password storage uses Android Keystore
+  // via getRememberMeDecrypted / setRememberMeEncrypted.
   getRememberMe: (): {
     enabled: boolean;
     email: string | null;
@@ -661,7 +664,7 @@ export const userStore = {
         return {
           enabled: isEnabled,
           email: emailStr,
-          password: typeof row.password === 'string' ? row.password : null,
+          password: null,
         };
       }
       return {enabled: false, email: null, password: null};
@@ -674,13 +677,107 @@ export const userStore = {
   setRememberMe: (
     enabled: boolean,
     email: string | null = null,
-    password: string | null = null,
+    _password: string | null = null,
   ): void => {
     const now = new Date().toISOString();
     try {
       db.executeSync(
+        `INSERT OR REPLACE INTO remember_me (id, enabled, email, password, updated_at) VALUES (1, ?, ?, NULL, ?)`,
+        [enabled ? 1 : 0, enabled ? email : null, now],
+      );
+    } catch (error) {
+      console.error('Error saving Remember Me setting:', error);
+      throw error;
+    }
+  },
+
+  getRememberMeDecrypted: async (): Promise<{
+    enabled: boolean;
+    email: string | null;
+    password: string | null;
+  }> => {
+    try {
+      const result = db.executeSync('SELECT * FROM remember_me WHERE id = 1');
+      if (!result.rows || result.rows.length === 0) {
+        return {enabled: false, email: null, password: null};
+      }
+      const row = result.rows[0];
+      const isEnabled =
+        row.enabled === 1 ||
+        row.enabled === true ||
+        String(row.enabled) === '1';
+      const emailStr =
+        typeof row.email === 'string' && row.email.trim().length > 0
+          ? row.email.trim()
+          : null;
+      if (!isEnabled) {
+        return {enabled: false, email: null, password: null};
+      }
+      const rawPassword =
+        typeof row.password === 'string' && row.password.length > 0
+          ? row.password
+          : null;
+      if (!rawPassword) {
+        return {enabled: true, email: emailStr, password: null};
+      }
+      const ENC_PREFIX = 'ks_v1:';
+      if (rawPassword.startsWith(ENC_PREFIX)) {
+        try {
+          const decrypted = await secureKeystore.decryptString(
+            rawPassword.slice(ENC_PREFIX.length),
+          );
+          return {enabled: true, email: emailStr, password: decrypted};
+        } catch {
+          return {enabled: true, email: emailStr, password: null};
+        }
+      }
+      // Legacy plaintext password row: immediately migrate to encrypted or scrub.
+      // Only update if the row still matches this exact plaintext password so a
+      // concurrent login or Remember Me disable is never overwritten.
+      const now = new Date().toISOString();
+      try {
+        const encrypted = await secureKeystore.encryptString(rawPassword);
+        db.executeSync(
+          `UPDATE remember_me SET password = ?, updated_at = ? WHERE id = 1 AND enabled = 1 AND password = ?`,
+          [`${ENC_PREFIX}${encrypted}`, now, rawPassword],
+        );
+        return {enabled: true, email: emailStr, password: rawPassword};
+      } catch {
+        db.executeSync(
+          `UPDATE remember_me SET password = NULL, updated_at = ? WHERE id = 1 AND enabled = 1 AND password = ?`,
+          [now, rawPassword],
+        );
+        return {enabled: true, email: emailStr, password: null};
+      }
+    } catch (error) {
+      console.error('Error fetching Remember Me setting:', error);
+      return {enabled: false, email: null, password: null};
+    }
+  },
+
+  setRememberMeEncrypted: async (
+    enabled: boolean,
+    email: string | null = null,
+    password: string | null = null,
+  ): Promise<void> => {
+    const now = new Date().toISOString();
+    let storedPassword: string | null = null;
+    if (enabled && password) {
+      try {
+        const encrypted = await secureKeystore.encryptString(password);
+        storedPassword = `ks_v1:${encrypted}`;
+      } catch (err) {
+        console.warn(
+          '[userStore] Keystore unavailable for Remember Me password; storing email only:',
+          err,
+        );
+        storedPassword = null;
+      }
+    }
+    try {
+      db.executeSync(
         `INSERT OR REPLACE INTO remember_me (id, enabled, email, password, updated_at) VALUES (1, ?, ?, ?, ?)`,
-        [enabled ? 1 : 0, email, enabled ? password : null, now],
+        [enabled ? 1 : 0, enabled ? email : null, storedPassword, now],
       );
     } catch (error) {
       console.error('Error saving Remember Me setting:', error);

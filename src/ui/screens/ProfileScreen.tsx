@@ -430,6 +430,7 @@ export const ProfileScreen = React.memo(function ProfileScreenView({
       }
     });
   const [corReviewOpen, setCorReviewOpen] = useState(false);
+  const corBackHandlerRef = useRef<(() => boolean) | null>(null);
   const [studentSetup, setStudentSetup] = useState<StudentSetupState>(() =>
     studentSetupStore.get(userId),
   );
@@ -3193,10 +3194,18 @@ export const ProfileScreen = React.memo(function ProfileScreenView({
             <Modal
               visible
               animationType="slide"
-              onRequestClose={closeCorReview}
+              onRequestClose={() => {
+                if (!corBackHandlerRef.current?.()) {
+                  closeCorReview();
+                }
+              }}
               testID="profile-cor-review-modal"
             >
-              <CorReviewFlow userId={userId} onClose={closeCorReview} />
+              <CorReviewFlow
+                userId={userId}
+                onClose={closeCorReview}
+                backHandlerRef={corBackHandlerRef}
+              />
             </Modal>
           )}
           {avatarModalVisible && (

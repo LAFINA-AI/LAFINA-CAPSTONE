@@ -1162,6 +1162,7 @@ export const VoiceModal: React.FC<VoiceModalProps> = ({
                     const prevId = review.proposal?.operationId;
                     const edited = review.edit ? review.edit(patch) : null;
                     if (edited?.status === 'proposal' && prevId) {
+                      setAiReply(edited.reply);
                       rebindReviewTurn(
                         prevId,
                         edited.proposal.operationId,

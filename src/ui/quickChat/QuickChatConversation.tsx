@@ -54,8 +54,12 @@ interface QuickChatConversationProps {
   clearSignal?: number;
   /** Current Quick Chat session id; switching sessions clears transient cards. */
   activeSessionId?: string | null;
+  /** Incremented when the student selects a saved session from History. */
+  historySelectSignal?: number;
   /** Tells the panel whether the current chat has anything clearable. */
   onHasContentChange?: (hasContent: boolean) => void;
+  /** True while the History overlay hides the conversation view. */
+  hidden?: boolean;
 }
 
 interface SuccessState {
@@ -74,7 +78,9 @@ export const QuickChatConversation: React.FC<QuickChatConversationProps> = ({
   onCardOpenChange,
   clearSignal = 0,
   activeSessionId = null,
+  historySelectSignal = 0,
   onHasContentChange,
+  hidden = false,
 }) => {
   const {colors} = useTheme();
   const replyFormat = useChatReplyFormat(userId);
@@ -107,9 +113,34 @@ export const QuickChatConversation: React.FC<QuickChatConversationProps> = ({
   const mounted = useRef(true);
   const ownerRef = useRef(userId);
   ownerRef.current = userId;
+  const hiddenRef = useRef(hidden);
+  hiddenRef.current = hidden;
+  const pendingFocusOnVisibleRef = useRef(false);
   const prevUserIdRef = useRef(userId);
   const prevClearSignalRef = useRef(clearSignal);
+  const prevHistorySelectSignalRef = useRef(historySelectSignal);
   const prevSessionIdRef = useRef(activeSessionId);
+
+  const resetTransientState = useCallback(
+    (abortInFlight = true) => {
+      if (abortInFlight) {
+        if (flushRef.current) {
+          clearTimeout(flushRef.current);
+          flushRef.current = null;
+        }
+        sendSeqRef.current += 1;
+        inFlightSeqRef.current = null;
+        setStreaming(null);
+      }
+      review.dismiss();
+      setSuccess(null);
+      setUndoOffer(null);
+      setMultiStep(false);
+      setCardNotice('');
+      setNotice('');
+    },
+    [review],
+  );
 
   useEffect(() => {
     mounted.current = true;
@@ -138,41 +169,35 @@ export const QuickChatConversation: React.FC<QuickChatConversationProps> = ({
     setDraft('');
   }, [userId]);
 
-  // Switching to a different saved history chat clears transient cards without
-  // wiping them when the student simply opens and closes History.
+  // Switching to a different saved history chat or clearing/deleting the active
+  // session (prev -> null or prev -> other) clears transient cards without
+  // aborting an in-flight 30-minute idle send that resets activeSessionId mid-request.
   useEffect(() => {
     const prev = prevSessionIdRef.current;
     prevSessionIdRef.current = activeSessionId;
-    if (prev && activeSessionId && prev !== activeSessionId) {
-      review.dismiss();
-      setSuccess(null);
-      setUndoOffer(null);
-      setMultiStep(false);
-      setCardNotice('');
-      setNotice('');
+    if (prev !== null && prev !== activeSessionId) {
+      resetTransientState(!quickChatController.isBusy(userId));
     }
-  }, [activeSessionId, review]);
+  }, [activeSessionId, resetTransientState, userId]);
+
+  // Explicitly selecting a saved chat from History clears transient cards even
+  // when moving from an idle empty chat (null -> saved session).
+  useEffect(() => {
+    if (historySelectSignal === prevHistorySelectSignalRef.current) return;
+    prevHistorySelectSignalRef.current = historySelectSignal;
+    resetTransientState();
+  }, [historySelectSignal, resetTransientState]);
 
   // Reset local UI state when the student taps Clear in the panel header.
   useEffect(() => {
     if (clearSignal === prevClearSignalRef.current) return;
     prevClearSignalRef.current = clearSignal;
-    if (flushRef.current) {
-      clearTimeout(flushRef.current);
-      flushRef.current = null;
-    }
-    sendSeqRef.current += 1;
-    inFlightSeqRef.current = null;
-    review.dismiss();
-    setSuccess(null);
-    setUndoOffer(null);
-    setMultiStep(false);
-    setCardNotice('');
-    setNotice('');
-    setStreaming(null);
+    resetTransientState();
     setDraft('');
-    inputRef.current?.focus();
-  }, [clearSignal, review]);
+    if (!hiddenRef.current) {
+      inputRef.current?.focus();
+    }
+  }, [clearSignal, resetTransientState]);
 
   const hasContent =
     messages.length > 0 ||
@@ -198,16 +223,30 @@ export const QuickChatConversation: React.FC<QuickChatConversationProps> = ({
   }, [userId]);
 
   // Reopened from the orb or the notification: typing should be immediate.
-  useEffect(
-    () =>
-      quickChatPresence.subscribe(() => {
-        if (quickChatPresence.isOpen()) {
-          setMessages(quickChatController.getTranscript(userId));
+  useEffect(() => {
+    let wasOpen = quickChatPresence.isOpen();
+    return quickChatPresence.subscribe(() => {
+      const nowOpen = quickChatPresence.isOpen();
+      const reopened = nowOpen && !wasOpen;
+      wasOpen = nowOpen;
+      if (reopened) {
+        setMessages(quickChatController.getTranscript(userId));
+        if (hiddenRef.current) {
+          pendingFocusOnVisibleRef.current = true;
+        } else {
+          pendingFocusOnVisibleRef.current = false;
           inputRef.current?.focus();
         }
-      }),
-    [userId],
-  );
+      }
+    });
+  }, [userId]);
+
+  useEffect(() => {
+    if (!hidden && pendingFocusOnVisibleRef.current) {
+      pendingFocusOnVisibleRef.current = false;
+      inputRef.current?.focus();
+    }
+  }, [hidden]);
 
   useEffect(() => {
     if (!busy) {
@@ -356,9 +395,10 @@ export const QuickChatConversation: React.FC<QuickChatConversationProps> = ({
     if (outcome?.status === 'applied') {
       quickChatController.recordDecision(reqUser, decision);
       quickChatController.setCardSource(reqUser, null);
+      const isDelete = Boolean(outcome.receipt?.intent?.startsWith('delete_'));
       setSuccess({
         message: outcome.reply || decision.reply,
-        target: quickChatTargetFor(reqUser, outcome.receipt),
+        target: quickChatTargetFor(reqUser, isDelete ? null : outcome.receipt),
       });
       Keyboard.dismiss();
       return;

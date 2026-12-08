@@ -61,16 +61,29 @@ class LafinaAlarmModule(private val reactContext: ReactApplicationContext) :
         }
         parsed
       }
-      if (alarms.size() > 0 && definitions.isEmpty()) {
-        promise.reject("ALARM_INVALID", "An alarm had invalid fields.")
-        return
-      }
       val result = Arguments.createArray()
       synchronized(LafinaAlarms.LOCK) {
         val registry = LafinaAlarms.registry(reactContext)
         for (removed in registry.replaceAll(definitions)) LafinaAlarms.cancelBookings(reactContext, removed)
+        val now = System.currentTimeMillis()
         for (stored in registry.all()) {
           val next = LafinaAlarms.book(reactContext, stored)
+          // Clean up any past one-shot alarm whose service was killed while ringing,
+          // without disabling an alarm that is actively ringing right now (Snooze must keep working).
+          val isCurrentlyRinging =
+              LafinaAlarmService.ringing?.alarmId == stored.id ||
+                  LafinaAlarmService.fallbackRinging?.alarmId == stored.id
+          if (next == null &&
+              !isCurrentlyRinging &&
+              !stored.isRepeating &&
+              stored.enabled &&
+              stored.oneShotDate != null &&
+              stored.snoozeUntilMs <= now) {
+            registry.put(stored.copy(enabled = false, snoozeUntilMs = 0L))
+            LafinaAlarms.recordEvent(
+                reactContext,
+                AlarmEvent(stored.id, AlarmEvent.ONE_SHOT_DONE, now, stored.generation))
+          }
           result.pushMap(Arguments.createMap().apply {
             putString("id", stored.id)
             if (next != null) putDouble("nextTriggerMs", next.toDouble()) else putNull("nextTriggerMs")

@@ -14,7 +14,7 @@ import {PermissionsAndroid} from 'react-native';
 import {ThemeProvider} from '../../src/ui/contexts/ThemeContext';
 import {VoiceModal} from '../../src/ui/components/VoiceModal';
 import {LoginScreen} from '../../src/ui/screens/LoginScreen';
-import {initDatabase, tasksStore, userStore} from '../../src/storage';
+import {db, initDatabase, tasksStore, userStore} from '../../src/storage';
 import {endReviewSession} from '../../src/ai/nlu/commandReview';
 import {ttsService} from '../../src/ai/tts/ttsService';
 import {transcribeMeetingChunks} from '../../src/ai/meeting/meetingTranscriber';
@@ -156,23 +156,41 @@ describe('Ponytail Features Verification', () => {
   });
 
   describe('Feature 3: Remember Me Password Persistence', () => {
-    test('userStore saves and retrieves password when remember_me is enabled', () => {
-      userStore.setRememberMe(true, 'student@ustp.edu.ph', 'superSecretPass123!');
-      const remembered = userStore.getRememberMe();
+    test('userStore saves encrypted password via keystore and never stores plaintext in SQLite', async () => {
+      await userStore.setRememberMeEncrypted(
+        true,
+        'student@ustp.edu.ph',
+        'superSecretPass123!',
+      );
+      const rawRow = db.executeSync('SELECT password FROM remember_me WHERE id = 1')
+        .rows[0] as {password: string | null};
+      expect(rawRow.password).toBeTruthy();
+      expect(rawRow.password).not.toBe('superSecretPass123!');
+      expect(rawRow.password).toMatch(/^ks_v1:/);
 
+      const syncRemembered = userStore.getRememberMe();
+      expect(syncRemembered.enabled).toBe(true);
+      expect(syncRemembered.email).toBe('student@ustp.edu.ph');
+      expect(syncRemembered.password).toBeNull();
+
+      const remembered = await userStore.getRememberMeDecrypted();
       expect(remembered.enabled).toBe(true);
       expect(remembered.email).toBe('student@ustp.edu.ph');
       expect(remembered.password).toBe('superSecretPass123!');
 
       // Disabling remember_me clears stored password
       userStore.setRememberMe(false);
-      const disabled = userStore.getRememberMe();
+      const disabled = await userStore.getRememberMeDecrypted();
       expect(disabled.enabled).toBe(false);
       expect(disabled.password).toBeNull();
     });
 
-    test('LoginScreen restores both email and password when rememberMe is active', async () => {
-      userStore.setRememberMe(true, 'student@ustp.edu.ph', 'mySavedPassword');
+    test('LoginScreen restores both email and decrypted password when rememberMe is active', async () => {
+      await userStore.setRememberMeEncrypted(
+        true,
+        'student@ustp.edu.ph',
+        'mySavedPassword',
+      );
 
       const onLoginSuccess = jest.fn();
       const onNavigateToRegister = jest.fn();
@@ -190,9 +208,12 @@ describe('Ponytail Features Verification', () => {
       const emailInput = utils.getByPlaceholderText('student@ustp.edu.ph');
       expect(emailInput.props.value).toBe('student@ustp.edu.ph');
 
-      // Verify password input has the remembered password
-      const passwordInput = utils.getByPlaceholderText('••••••••');
-      expect(passwordInput.props.value).toBe('mySavedPassword');
+      // Verify password input has the decrypted remembered password
+      await waitFor(() => {
+        expect(utils.getByPlaceholderText('••••••••').props.value).toBe(
+          'mySavedPassword',
+        );
+      });
     });
   });
 });

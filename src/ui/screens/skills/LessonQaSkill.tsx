@@ -287,11 +287,25 @@ export function LessonQaSkill({
 
   const uploadingRef = useRef(false);
   const askingRef = useRef(false);
+  const cancelActiveAsk = useCallback(() => {
+    if (!askingRef.current && !abortControllerRef.current) return;
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+    askingRef.current = false;
+    requestIdRef.current += 1;
+    setAsking(false);
+    setStreamingReply('');
+  }, []);
+
   const prevUserIdRef = useRef(userId);
   useEffect(() => {
     if (prevUserIdRef.current === userId) return;
     prevUserIdRef.current = userId;
     cancelUploadRef.current = true;
+    uploadingRef.current = false;
+    setUploading(false);
+    setCancellingUpload(false);
+    setProgress(null);
     requestIdRef.current += 1;
     abortControllerRef.current?.abort();
     abortControllerRef.current = null;
@@ -318,7 +332,11 @@ export function LessonQaSkill({
     const current = materialStore.listMaterials(userId);
     setMaterials(current);
     if (current.some(m => m.id === initialMaterialId)) {
+      if (activeScopeRef.current !== initialMaterialId) {
+        cancelActiveAsk();
+      }
       setSelectedId(initialMaterialId);
+      activeScopeRef.current = initialMaterialId;
       setViewMode('qa');
       try {
         writeSkillState(userId, 'lessonQa.scope', initialMaterialId);
@@ -326,7 +344,7 @@ export function LessonQaSkill({
         // Ignore persistence errors for transient session changes
       }
     }
-  }, [initialMaterialId, userId]);
+  }, [cancelActiveAsk, initialMaterialId, userId]);
 
   const effectiveSelectedId =
     materials.length === 1
@@ -363,20 +381,13 @@ export function LessonQaSkill({
   const selectScope = useCallback(
     (nextScope: string) => {
       if (nextScope === effectiveSelectedId) return;
-      if (askingRef.current || asking) {
-        abortControllerRef.current?.abort();
-        abortControllerRef.current = null;
-        askingRef.current = false;
-        requestIdRef.current += 1;
-        setAsking(false);
-        setStreamingReply('');
-      }
+      cancelActiveAsk();
       setSelectedId(nextScope);
       activeScopeRef.current = nextScope;
       persistScope(nextScope);
       isNearBottomRef.current = true;
     },
-    [asking, effectiveSelectedId, persistScope],
+    [cancelActiveAsk, effectiveSelectedId, persistScope],
   );
 
   const refreshLibrary = useCallback(
@@ -596,11 +607,13 @@ export function LessonQaSkill({
         });
       }
     } finally {
-      uploadingRef.current = false;
-      if (mountedRef.current) {
-        setUploading(false);
-        setCancellingUpload(false);
-        setProgress(null);
+      if (prevUserIdRef.current === reqUserId) {
+        uploadingRef.current = false;
+        if (mountedRef.current) {
+          setUploading(false);
+          setCancellingUpload(false);
+          setProgress(null);
+        }
       }
     }
   };
@@ -610,7 +623,11 @@ export function LessonQaSkill({
     scopeOverride?: {scopeKey: string; materialIds: string[] | null},
   ) => {
     const trimmed = (override ?? question).trim();
-    if (!trimmed || askingRef.current || asking || materials.length === 0) return;
+    if (!trimmed || materials.length === 0) return;
+    if (scopeOverride && askingRef.current) {
+      cancelActiveAsk();
+    }
+    if (askingRef.current) return;
     askingRef.current = true;
     setNotice(null);
     if (!override) setQuestion('');
@@ -860,13 +877,11 @@ export function LessonQaSkill({
           text: 'Delete',
           style: 'destructive',
           onPress: () => {
-            if ((askingRef.current || asking) && effectiveSelectedId === mat.id) {
-              abortControllerRef.current?.abort();
-              abortControllerRef.current = null;
-              askingRef.current = false;
-              requestIdRef.current += 1;
-              setAsking(false);
-              setStreamingReply('');
+            if (
+              effectiveSelectedId === mat.id ||
+              effectiveSelectedId === 'all'
+            ) {
+              cancelActiveAsk();
             }
             materialStore.deleteMaterial(userId, mat.id);
             refreshLibrary();
@@ -898,14 +913,7 @@ export function LessonQaSkill({
           text: 'Clear',
           style: 'destructive',
           onPress: () => {
-            if (askingRef.current || asking) {
-              abortControllerRef.current?.abort();
-              abortControllerRef.current = null;
-              askingRef.current = false;
-              requestIdRef.current += 1;
-              setAsking(false);
-              setStreamingReply('');
-            }
+            cancelActiveAsk();
             materialStore.clearThread(userId, scopeKey);
             setMessages([]);
             setMsgCounts(materialStore.getMessageCountsByScope(userId));

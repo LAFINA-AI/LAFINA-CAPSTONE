@@ -44,6 +44,7 @@ class AlarmRingingActivity : Activity() {
 
   private val updatedReceiver = object : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+      if (isFinishing || isDestroyed) return
       waitingForKeyguardDismiss = false
       bindRingingRequest()
     }
@@ -98,12 +99,10 @@ class AlarmRingingActivity : Activity() {
 
   override fun onResume() {
     super.onResume()
+    // While waiting for KeyguardDismissCallback, let onDismissSucceeded /
+    // onDismissCancelled / onDismissError own launching MainActivity and finishing,
+    // so onResume() right after unlock cannot finish() before onDismissSucceeded().
     if (waitingForKeyguardDismiss) {
-      val keyguard = getSystemService(KeyguardManager::class.java)
-      if (LafinaAlarmService.ringing == null && LafinaAlarmService.fallbackRinging == null && keyguard?.isKeyguardLocked != true) {
-        waitingForKeyguardDismiss = false
-        finish()
-      }
       return
     }
     bindRingingRequest()
@@ -190,18 +189,30 @@ class AlarmRingingActivity : Activity() {
         override fun onDismissSucceeded() {
           waitingForKeyguardDismiss = false
           if (isFinishing || isDestroyed) return
+          if (LafinaAlarmService.ringing != null || LafinaAlarmService.fallbackRinging != null) {
+            bindRingingRequest()
+            return
+          }
           runCatching { startActivity(open) }
           onDone()
         }
 
         override fun onDismissCancelled() {
           waitingForKeyguardDismiss = false
-          onDone()
+          if (LafinaAlarmService.ringing != null || LafinaAlarmService.fallbackRinging != null) {
+            bindRingingRequest()
+          } else {
+            onDone()
+          }
         }
 
         override fun onDismissError() {
           waitingForKeyguardDismiss = false
-          onDone()
+          if (LafinaAlarmService.ringing != null || LafinaAlarmService.fallbackRinging != null) {
+            bindRingingRequest()
+          } else {
+            onDone()
+          }
         }
       })
     } else {

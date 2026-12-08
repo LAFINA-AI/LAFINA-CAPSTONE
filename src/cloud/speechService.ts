@@ -335,6 +335,15 @@ export const createCallSpeechProvider = (
   let cloudLinkAttempted = false;
 
   const normalizeText = (text: string): string => text.trim().substring(0, 512);
+  const toSpeakableNormalized = (raw: string): string => {
+    let current = speakableText(raw);
+    for (let i = 0; i < 4 && current; i += 1) {
+      const next = speakableText(current);
+      if (next === current) break;
+      current = next;
+    }
+    return normalizeText(current || raw);
+  };
 
   const canUseElevenLabs = async (): Promise<boolean> => {
     if (
@@ -552,7 +561,7 @@ export const createCallSpeechProvider = (
   };
 
   const prepareText = async (text: string): Promise<void> => {
-    const normalizedText = normalizeText(text);
+    const normalizedText = toSpeakableNormalized(text);
     let voiceId: string | null;
     try {
       voiceId = getVoiceId();
@@ -635,7 +644,7 @@ export const createCallSpeechProvider = (
     text: string,
     options?: {fallbackAudioPath?: string | null},
   ): Promise<CallSpeechResult> => {
-    const normalizedText = normalizeText(text);
+    const normalizedText = toSpeakableNormalized(text);
     if (disposed || !normalizedText) return {source: 'cancelled'};
     const outcome: RequestOutcome = {};
     // Offline speech must never depend on reading the online preference.
@@ -689,6 +698,11 @@ export const createCallSpeechProvider = (
           return {source: 'cancelled'};
         }
         if (preparedResult === undefined || preparedResult === null) {
+          if (preparedResult === undefined) {
+            // Stop the still-running background preparation request so it does
+            // not waste bandwidth or write an unused MP3 after local fallback.
+            preparationControllers.get(cacheKey)?.abort();
+          }
           outcome.reason =
             preparedResult === undefined
               ? TIMEOUT_REASON
@@ -758,7 +772,7 @@ export const createCallSpeechProvider = (
         return;
       }
     }
-    const key = JSON.stringify([voiceId, normalizeText(chunk)]);
+    const key = JSON.stringify([voiceId, toSpeakableNormalized(chunk)]);
     const controller = preparationControllers.get(key);
     if (controller) {
       preparationControllers.delete(key);

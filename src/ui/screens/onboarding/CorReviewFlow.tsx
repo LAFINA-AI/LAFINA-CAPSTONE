@@ -99,6 +99,8 @@ export interface CorReviewFlowProps {
   onClose: (outcome: CorReviewOutcome) => void;
   /** Words for the "not now" link (onboarding: "I'll add my COR later"). */
   laterLabel?: string;
+  /** Optional ref populated with the internal back handler for Modal onRequestClose. */
+  backHandlerRef?: React.MutableRefObject<(() => boolean) | null>;
 }
 
 type Screen =
@@ -162,6 +164,7 @@ export const CorReviewFlow: React.FC<CorReviewFlowProps> = ({
   userId,
   onClose,
   laterLabel = 'Not now',
+  backHandlerRef,
 }) => {
   const t = useOnboardingTokens();
   const [draft, setDraftState] = useState<CorDraft | null>(() => {
@@ -260,12 +263,20 @@ export const CorReviewFlow: React.FC<CorReviewFlowProps> = ({
   }, [screen, draft, go, onClose]);
 
   useEffect(() => {
+    if (backHandlerRef) {
+      backHandlerRef.current = back;
+    }
     const subscription = BackHandler.addEventListener(
       'hardwareBackPress',
       back,
     );
-    return () => subscription.remove();
-  }, [back]);
+    return () => {
+      if (backHandlerRef) {
+        backHandlerRef.current = null;
+      }
+      subscription.remove();
+    };
+  }, [back, backHandlerRef]);
 
   const chooseFile = async () => {
     setError(null);

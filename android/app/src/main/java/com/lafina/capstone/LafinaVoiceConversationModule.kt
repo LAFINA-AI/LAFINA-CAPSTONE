@@ -303,7 +303,9 @@ class LafinaVoiceConversationModule(private val reactContext: ReactApplicationCo
         if (owner.ended.get()) return@runOnWorker
         try {
           prepareAudio(owner)
+          if (owner.ended.get()) return@runOnWorker
           startCapture(owner)
+          if (owner.ended.get()) return@runOnWorker
           startPlayback(owner)
         } catch (e: Exception) {
           Log.w(TAG, "Conversation audio could not start (${e.javaClass.simpleName})")

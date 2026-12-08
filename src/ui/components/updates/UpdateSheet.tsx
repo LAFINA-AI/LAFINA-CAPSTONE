@@ -307,17 +307,23 @@ export const UpdateSheet: React.FC<UpdateSheetProps> = ({
       : releaseSubtitle(state.title, state.version);
   const message = notice ?? (sheet.mode === 'update' && state.phase !== 'error' ? state.message : null);
 
+  const shouldSnoozeOnDismiss =
+    sheet.mode === 'update' &&
+    (state.phase === 'available' ||
+      state.phase === 'needs-install' ||
+      (state.phase === 'ready' && !state.installing));
+
   return (
     <Modal
       visible={visible}
       transparent
       animationType="slide"
       statusBarTranslucent
-      onRequestClose={() => onClose(sheet.mode === 'update' && state.phase !== 'downloading')}
+      onRequestClose={() => onClose(shouldSnoozeOnDismiss)}
     >
       <Pressable
         style={[styles.backdrop, themed.backdrop]}
-        onPress={() => onClose(sheet.mode === 'update' && state.phase !== 'downloading')}
+        onPress={() => onClose(shouldSnoozeOnDismiss)}
         accessibilityLabel="Close"
         accessibilityRole="button"
       />

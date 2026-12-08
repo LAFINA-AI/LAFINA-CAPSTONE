@@ -122,6 +122,8 @@ export const AppUpdatePrompt: React.FC<AppUpdatePromptProps> = ({
           (current.phase === 'error' && !current.version)
         ) {
           void service.check();
+        } else if (current.phase === 'ready' && current.installing) {
+          service.clearStaleInstall?.();
         }
         void readNetwork().then(net => {
           if (mountedRef.current) setNetwork(net);

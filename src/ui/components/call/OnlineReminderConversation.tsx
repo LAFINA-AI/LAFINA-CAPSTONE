@@ -11,6 +11,7 @@ import {reminderCallContext} from '../../../cloud/voiceConversation';
 import type {ConversationSnapshot} from '../../../cloud/voiceConversation';
 import {actionService} from '../../../ai/voiceActions/actionService';
 import {clearCallUstpSources} from '../../../ai/voiceActions/callUstpCitations';
+import type {LocalVoiceResult} from '../../../cloud/voiceConversation/localVoiceData';
 import {generateId} from '../../../utils';
 
 export interface OnlineReminderHandle {
@@ -48,6 +49,8 @@ interface Props {
   beforeAudio?: () => Promise<void>;
   /** What is on screen right now (e.g. an open review card), for reconnect. */
   getCallState?: () => string | null;
+  /** Called whenever a read tool (including search_ustp_sources) produces a UI card result. */
+  onReadResult?: (result: LocalVoiceResult) => void;
 }
 
 /** Tools the agent may run during a reminder call: reads and the snooze. */
@@ -96,6 +99,7 @@ export const OnlineReminderConversation = forwardRef<
       onPlannerTool,
       beforeAudio,
       getCallState,
+      onReadResult,
     },
     ref,
   ) => {
@@ -107,6 +111,8 @@ export const OnlineReminderConversation = forwardRef<
     audioGate.current = beforeAudio;
     const callStateGetter = useRef(getCallState);
     callStateGetter.current = getCallState;
+    const readResultCb = useRef(onReadResult);
+    readResultCb.current = onReadResult;
     const toolSession = useRef(generateId('reminder-call'));
     useEffect(() => {
       const session = toolSession.current;
@@ -141,6 +147,9 @@ export const OnlineReminderConversation = forwardRef<
           {
             onError: () => {
               failed = true;
+            },
+            onReadResult: res => {
+              readResultCb.current?.(res);
             },
             ...(snoozeNow ? {onSnoozeReminder: snoozeNow} : {}),
           },

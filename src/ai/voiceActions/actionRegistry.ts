@@ -143,13 +143,13 @@ export const REGISTERED_TOOLS: readonly RegisteredToolDefinition[] = [
     name: 'read_lafina_data',
     kind: 'legacy.read_data',
     description:
-      'Reads the student’s schedule/calendar, to-do list, saved notes, alarms, or personal memories from local device storage.',
+      'Reads the student’s schedule/calendar, to-do list, reminders, saved notes, alarms, or personal memories from local device storage.',
     parameters: {
       type: 'object',
       properties: {
         kind: {
           type: 'string',
-          enum: ['calendar', 'todos', 'notes', 'alarms', 'memory'],
+          enum: ['calendar', 'todos', 'reminders', 'notes', 'alarms', 'memory'],
           description: 'The type of local student data to read.',
         },
         query: {
@@ -165,7 +165,7 @@ export const REGISTERED_TOOLS: readonly RegisteredToolDefinition[] = [
     name: 'prepare_lafina_action',
     kind: 'legacy.prepare_action',
     description:
-      'Prepares a to-do, task, event, time block, reminder, alarm, or note review card for student confirmation. Nothing is saved until the student confirms. Supply structured action, concise title and known date/time fields from the conversation; omit unknown details so the app can ask for them. Use prepare_multi_action for several items. Deleting needs the student’s own words.',
+      'Prepares a to-do, task, event, time block, reminder, alarm, note, or deletion/bulk-removal review card for student confirmation. Nothing is saved or deleted until the student confirms. For new/edited items, supply structured action, concise title and known date/time fields; omit unknown details so the app can ask. For single or bulk deletions (e.g. removing overdue items), omit action and pass the student request in "request" so the app builds a confirmation card. Use prepare_multi_action for several new items.',
     parameters: {
       type: 'object',
       properties: {

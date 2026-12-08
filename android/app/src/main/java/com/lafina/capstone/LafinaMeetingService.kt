@@ -56,6 +56,7 @@ class LafinaMeetingService : Service() {
         const val EXTRA_MEETING_TITLE = "meeting_title"
         const val EXTRA_STOP_TOKEN = "stop_token"
         val pendingStops: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+        internal val cancelledBeforeStart: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
         private const val SAMPLE_RATE = 16000
         private const val CHUNK_SECONDS = 30
@@ -77,6 +78,10 @@ class LafinaMeetingService : Service() {
 
         @Volatile
         var activeMeetingId: String? = null
+            private set
+
+        @Volatile
+        var startingMeetingId: String? = null
             private set
 
         @Volatile
@@ -179,7 +184,7 @@ class LafinaMeetingService : Service() {
     private val recording = AtomicBoolean(false)
     private val paused = AtomicBoolean(false)
     private val mainHandler = Handler(Looper.getMainLooper())
-    private var workerThread: Thread? = null
+    @Volatile private var workerThread: Thread? = null
     @Volatile private var activeRecorder: AudioRecord? = null
     /** This recording's own microphone ticket; released only when the worker returns. */
     @Volatile private var ownedTicket: MicrophoneLeaseRegistry.Ticket? = null
@@ -223,7 +228,10 @@ class LafinaMeetingService : Service() {
                 val token = intent.getStringExtra(EXTRA_STOP_TOKEN)
                 val expectedId = intent.getStringExtra(EXTRA_MEETING_ID)
                 try {
-                    if (expectedId != null && expectedId != activeMeetingId) return START_NOT_STICKY
+                    if (expectedId != null && expectedId != activeMeetingId) {
+                        if (!isRunning && workerThread?.isAlive != true) stopSelf()
+                        return START_NOT_STICKY
+                    }
                     requestStopRecording()
                     // Let a live worker thread finish syncing and patching the final WAV chunk
                     // before its finally block tears down the foreground service.
@@ -267,92 +275,103 @@ class LafinaMeetingService : Service() {
     }
 
     private fun startRecordingInternal(meetingId: String, title: String) {
-        // The bridge parked a ticket for this meeting; claim it so the abandon timer
-        // cannot release it. A start without a parked ticket acquires its own.
-        val handedOff = leaseHandoff.claim(meetingId)
-        if (recording.get()) {
-            LafinaMicrophoneLease.release(handedOff)
-            return
-        }
-        val safeMeetingId = sanitizeMeetingId(meetingId)
-        if (safeMeetingId == null) {
-            Log.w(TAG, "Invalid meetingId rejected; aborting meeting service")
-            LafinaMicrophoneLease.release(handedOff)
-            stopSelf()
-            return
-        }
-        val hasPerm = ContextCompat.checkSelfPermission(
-            this,
-            Manifest.permission.RECORD_AUDIO
-        ) == PackageManager.PERMISSION_GRANTED
-        if (!hasPerm) {
-            Log.w(TAG, "RECORD_AUDIO permission not granted; aborting meeting service")
-            LafinaMicrophoneLease.release(handedOff)
-            stopSelf()
-            return
-        }
-        currentTitle = title
+        startingMeetingId = meetingId
         try {
-            enterForeground(title)
-        } catch (e: Exception) {
-            Log.w(TAG, "Could not enter microphone foreground service: ${e.javaClass.simpleName}")
-            LafinaMicrophoneLease.release(handedOff)
-            stopSelf()
-            return
-        }
-        val ticket = handedOff
-            ?: LafinaMicrophoneLease.tryAcquire(MicrophoneLeaseRegistry.Holder.MEETING_RECORDER)
-        if (ticket == null) {
-            Log.w(TAG, "Microphone lease held by another module; aborting meeting service")
-            abortStartBeforeRecording()
-            return
-        }
-        ownedTicket = ticket
+            // The bridge parked a ticket for this meeting; claim it so the abandon timer
+            // cannot release it. A start without a parked ticket acquires its own.
+            val handedOff = leaseHandoff.claim(meetingId)
+            if (recording.get()) {
+                LafinaMicrophoneLease.release(handedOff)
+                return
+            }
+            val safeMeetingId = sanitizeMeetingId(meetingId)
+            if (safeMeetingId == null) {
+                Log.w(TAG, "Invalid meetingId rejected; aborting meeting service")
+                LafinaMicrophoneLease.release(handedOff)
+                stopSelf()
+                return
+            }
+            val hasPerm = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!hasPerm) {
+                Log.w(TAG, "RECORD_AUDIO permission not granted; aborting meeting service")
+                LafinaMicrophoneLease.release(handedOff)
+                stopSelf()
+                return
+            }
+            currentTitle = title
+            try {
+                enterForeground(title)
+            } catch (e: Exception) {
+                Log.w(TAG, "Could not enter microphone foreground service: ${e.javaClass.simpleName}")
+                LafinaMicrophoneLease.release(handedOff)
+                stopSelf()
+                return
+            }
+            if (cancelledBeforeStart.remove(safeMeetingId)) {
+                Log.i(TAG, "Meeting $safeMeetingId was stopped before service started; aborting")
+                LafinaMicrophoneLease.release(handedOff)
+                abortStartBeforeRecording()
+                return
+            }
+            val ticket = handedOff
+                ?: LafinaMicrophoneLease.tryAcquire(MicrophoneLeaseRegistry.Holder.MEETING_RECORDER)
+            if (ticket == null) {
+                Log.w(TAG, "Microphone lease held by another module; aborting meeting service")
+                abortStartBeforeRecording()
+                return
+            }
+            ownedTicket = ticket
 
-        acquireWakeLock()
-        resetChunks()
-        activeMeetingId = safeMeetingId
-        paused.set(false)
-        isPausedState = false
-        audioLevel = 0.0
-        recording.set(true)
-        isRunning = true
-        writeRecoveryState(this, safeMeetingId, title, "recording")
+            acquireWakeLock()
+            resetChunks()
+            activeMeetingId = safeMeetingId
+            paused.set(false)
+            isPausedState = false
+            audioLevel = 0.0
+            recording.set(true)
+            isRunning = true
+            writeRecoveryState(this, safeMeetingId, title, "recording")
 
-        val outDir = File(meetingsRootDir(this), safeMeetingId)
-        if (!outDir.exists()) outDir.mkdirs()
+            val outDir = File(meetingsRootDir(this), safeMeetingId)
+            if (!outDir.exists()) outDir.mkdirs()
 
-        try {
-            workerThread = Thread({
-                try {
-                    runCaptureLoop(outDir)
-                } finally {
-                    // Every exit path, including AudioRecord init failures, returns the
-                    // microphone, and only this recording's own ticket.
-                    activeMeetingId?.let { writeRecoveryState(this, it, currentTitle, "stopped") }
-                    releaseWakeLock()
-                    releaseOwnedTicket(ticket)
-                    isRunning = false
-                    mainHandler.post {
-                        if (!recording.get()) {
-                            if (workerThread?.isAlive != true) workerThread = null
-                            try {
-                                stopForeground(STOP_FOREGROUND_REMOVE)
-                            } catch (_: Exception) {
+            try {
+                workerThread = Thread({
+                    try {
+                        runCaptureLoop(outDir)
+                    } finally {
+                        // Every exit path, including AudioRecord init failures, returns the
+                        // microphone, and only this recording's own ticket.
+                        activeMeetingId?.let { writeRecoveryState(this, it, currentTitle, "stopped") }
+                        releaseWakeLock()
+                        releaseOwnedTicket(ticket)
+                        isRunning = false
+                        mainHandler.post {
+                            if (!recording.get()) {
+                                if (workerThread?.isAlive != true) workerThread = null
+                                try {
+                                    stopForeground(STOP_FOREGROUND_REMOVE)
+                                } catch (_: Exception) {
+                                }
+                                stopSelf()
                             }
-                            stopSelf()
                         }
                     }
-                }
-            }, "LafinaMeetingRecorder").also { it.start() }
-        } catch (e: Exception) {
-            Log.e(TAG, "Could not start the meeting capture thread: ${e.message}", e)
-            workerThread = null
-            recording.set(false)
-            isRunning = false
-            releaseWakeLock()
-            releaseOwnedTicket(ticket)
-            abortStartBeforeRecording()
+                }, "LafinaMeetingRecorder").also { it.start() }
+            } catch (e: Exception) {
+                Log.e(TAG, "Could not start the meeting capture thread: ${e.message}", e)
+                workerThread = null
+                recording.set(false)
+                isRunning = false
+                releaseWakeLock()
+                releaseOwnedTicket(ticket)
+                abortStartBeforeRecording()
+            }
+        } finally {
+            if (startingMeetingId == meetingId) startingMeetingId = null
         }
     }
 

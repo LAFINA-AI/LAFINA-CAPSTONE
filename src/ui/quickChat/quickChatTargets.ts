@@ -58,7 +58,13 @@ export const quickChatTargetFor = (
         ...editFlag,
       };
     case 'alarm':
-      return {ownerId, screen: 'notes', notesTab: 'alarms', ...editFlag};
+      return {
+        ownerId,
+        screen: 'notes',
+        notesTab: 'alarms',
+        entityId,
+        ...editFlag,
+      };
     default:
       return {ownerId, screen: 'calendar'};
   }

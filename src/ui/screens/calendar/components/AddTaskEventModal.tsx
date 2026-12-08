@@ -134,7 +134,12 @@ export const AddTaskEventModal: React.FC<AddTaskEventModalProps> = ({
   };
 
   return (
-    <Modal visible={state.visible} animationType="slide" transparent>
+    <Modal
+      visible={state.visible}
+      animationType="slide"
+      transparent
+      onRequestClose={state.close}
+    >
       <View style={styles.modalOverlay}>
         <View
           style={[
@@ -311,38 +316,40 @@ export const AddTaskEventModal: React.FC<AddTaskEventModalProps> = ({
               </View>
             )}
 
-            <View style={styles.categoryRow}>
-              {['Work', 'Personal', 'Health', 'Learning'].map(cat => (
-                <TouchableOpacity
-                  key={cat}
-                  style={[
-                    styles.categoryChip,
-                    {
-                      borderColor: colors.border,
-                      backgroundColor: 'transparent',
-                    },
-                    state.form.category === cat && {
-                      backgroundColor: colors.red,
-                      borderColor: colors.red,
-                    },
-                  ]}
-                  onPress={() => state.updateField('category', cat)}
-                >
-                  <Text
+            {state.modalType === 'task' && (
+              <View style={styles.categoryRow}>
+                {['Work', 'Personal', 'Health', 'Learning'].map(cat => (
+                  <TouchableOpacity
+                    key={cat}
                     style={[
-                      styles.categoryChipText,
-                      {color: colors.textSecondary},
+                      styles.categoryChip,
+                      {
+                        borderColor: colors.border,
+                        backgroundColor: 'transparent',
+                      },
                       state.form.category === cat && {
-                        color: colors.white,
-                        fontWeight: 'bold',
+                        backgroundColor: colors.red,
+                        borderColor: colors.red,
                       },
                     ]}
+                    onPress={() => state.updateField('category', cat)}
                   >
-                    {cat}
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </View>
+                    <Text
+                      style={[
+                        styles.categoryChipText,
+                        {color: colors.textSecondary},
+                        state.form.category === cat && {
+                          color: colors.white,
+                          fontWeight: 'bold',
+                        },
+                      ]}
+                    >
+                      {cat}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+            )}
 
             {state.modalType === 'event' && (
               <TextInput

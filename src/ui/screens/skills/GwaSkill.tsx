@@ -1,4 +1,4 @@
-import React, {useState} from 'react';
+import React, {useEffect, useRef, useState} from 'react';
 import {
   Alert,
   KeyboardAvoidingView,
@@ -12,7 +12,7 @@ import {
 import {Minus, Plus} from 'lucide-react-native';
 import {academicProfileStore} from '../../../storage/academicProfileStore';
 import {readSkillState, writeSkillState} from '../../../skills/skillsState';
-import {stepGrade, weightedGwa} from '../../../skills/studyLogic';
+import {weightedGwa} from '../../../skills/studyLogic';
 import type {GradeSubject} from '../../../skills/studyLogic';
 import {
   mergeCorSubjects,
@@ -27,6 +27,24 @@ import {SkillButton, SkillCard, SkillInput, SkillText, ui} from './SkillUI';
 const USTP_GRADES = [
   1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 2.75, 3.0, 4.0, 5.0,
 ] as const;
+
+/** Step strictly along the valid USTP grading scale (1.00..3.00, 4.00, 5.00). */
+export function stepUstpGrade(grade: number | null, delta: number): number {
+  if (grade === null) return USTP_GRADES[0];
+  if (delta > 0) {
+    for (const candidate of USTP_GRADES) {
+      if (candidate > grade + 1e-6) return candidate;
+    }
+    return USTP_GRADES[USTP_GRADES.length - 1];
+  }
+  if (delta < 0) {
+    for (let i = USTP_GRADES.length - 1; i >= 0; i -= 1) {
+      if (USTP_GRADES[i] < grade - 1e-6) return USTP_GRADES[i];
+    }
+    return USTP_GRADES[0];
+  }
+  return grade;
+}
 
 export function GwaSkill({userId}: {userId: string}) {
   const p = useSkillsPalette();
@@ -67,6 +85,40 @@ export function GwaSkill({userId}: {userId: string}) {
     null,
   );
   const [modalError, setModalError] = useState('');
+  const prevUserIdRef = useRef(userId);
+  useEffect(() => {
+    if (prevUserIdRef.current === userId) return;
+    prevUserIdRef.current = userId;
+    const nextProfile = academicProfileStore.get(userId);
+    const nextCurrentTerm =
+      nextProfile?.academicYearTerm || nextProfile?.academicTerm || '';
+    const nextTerm = readSkillState(userId, 'gwa.lastSemester', nextCurrentTerm);
+    const savedSemesters = readSkillState<string[]>(userId, 'gwa.semesters', []);
+    const nextSemesters = Array.from(
+      new Set([nextTerm, ...savedSemesters].map(s => s.trim()).filter(Boolean)),
+    );
+    const corFallback =
+      nextTerm && nextTerm === nextCurrentTerm
+        ? subjectsFromCor(nextProfile?.courses ?? [])
+        : [];
+    const savedSubjects = readSkillState<GradeSubject[]>(
+      userId,
+      `gwa.${encodeURIComponent(nextTerm)}`,
+      corFallback,
+    );
+    const nextSubjects =
+      nextTerm && nextTerm === nextCurrentTerm
+        ? restoreCorSubjectNames(savedSubjects, nextProfile?.courses ?? [])
+        : savedSubjects;
+    setTerm(nextTerm);
+    setSemesters(nextSemesters);
+    setTermDraft(nextTerm);
+    setSubjects(nextSubjects);
+    setEditor(null);
+    setTermEditor(false);
+    setStatus(null);
+    setModalError('');
+  }, [userId]);
   const persist = (next: GradeSubject[], semester = term) => {
     const cleanSemester = semester.trim();
     try {
@@ -163,7 +215,7 @@ export function GwaSkill({userId}: {userId: string}) {
   const change = (id: string, delta: number) =>
     persist(
       subjects.map(s =>
-        s.id === id ? {...s, grade: stepGrade(s.grade, delta)} : s,
+        s.id === id ? {...s, grade: stepUstpGrade(s.grade, delta)} : s,
       ),
     );
   const saveSubject = () => {

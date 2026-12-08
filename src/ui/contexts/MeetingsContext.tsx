@@ -502,8 +502,11 @@ export const MeetingsProvider: React.FC<{
   );
 
   const cancelProcessing = useCallback(() => {
-    job.current?.controller.abort();
-    void meetingRecorder.cancelAudioImport().catch(() => false);
+    if (job.current) {
+      job.current.controller.abort();
+    } else {
+      void meetingRecorder.cancelAudioImport().catch(() => false);
+    }
   }, []);
 
   const finishActive = useCallback(
@@ -911,6 +914,7 @@ export const MeetingsProvider: React.FC<{
       );
       if (!current()) {
         await meetingRecorder.deleteMeetingAudio(meetingId).catch(() => false);
+        setProcessing(prev => (prev?.meetingId === meetingId ? null : prev));
         return null;
       }
 

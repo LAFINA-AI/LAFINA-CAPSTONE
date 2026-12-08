@@ -31,6 +31,15 @@ export type CrudTargetEntityType =
   | 'reminder'
   | 'any';
 
+export type BulkScope =
+  | 'completed_tasks'
+  | 'overdue_items'
+  | 'date_items'
+  | 'all_tasks'
+  | 'all_reminders'
+  | 'all_alarms'
+  | 'all_notes';
+
 export interface ExtractedIntent {
   intent: ParsedIntentType;
   title: string | null;
@@ -58,10 +67,10 @@ export interface ExtractedIntent {
   newCategory?: string | null;
   checklistItems?: string[] | null;
   /**
-   * Bulk delete ("clear completed tasks", "delete tomorrow's events"). The
-   * review card lists every item before anything is removed.
+   * Bulk delete or bulk update ("clear completed tasks", "remove all overdue items",
+   * "delete tomorrow's events"). The review card lists every item first.
    */
-  bulkScope?: 'completed_tasks' | 'date_items' | null;
+  bulkScope?: BulkScope | null;
   /** "remind me 30 minutes before my math exam": minutes before `targetTitle` starts. */
   leadMinutes?: number | null;
   /**
@@ -359,6 +368,19 @@ export function validateIntent(intent: ExtractedIntent): ValidatedIntent {
     intent.intent === 'update_time_block' ||
     intent.intent === 'update_note'
   ) {
+    if (
+      intent.intent === 'update_task' &&
+      intent.bulkScope === 'overdue_items' &&
+      (intent.isCompleted === true || Boolean(intent.date || intent.time))
+    ) {
+      return {
+        ...intent,
+        title: sanitizedTitle || sanitizedTargetTitle || 'Overdue tasks',
+        targetTitle: sanitizedTargetTitle || sanitizedTitle || 'Overdue tasks',
+        newTitle: sanitizedNewTitle || null,
+        isValid: true,
+      };
+    }
     const hasTarget = Boolean(
       sanitizedTargetTitle || sanitizedTitle || intent.targetTime,
     );

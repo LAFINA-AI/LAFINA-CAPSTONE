@@ -739,12 +739,19 @@ export function validatePayload(
     }
 
     case 'legacy.read_data': {
-      const allowedKinds = ['calendar', 'todos', 'notes', 'alarms', 'memory'];
+      const allowedKinds = [
+        'calendar',
+        'todos',
+        'reminders',
+        'notes',
+        'alarms',
+        'memory',
+      ];
       if (typeof p.kind !== 'string' || !allowedKinds.includes(p.kind)) {
         return {
           valid: false,
           error:
-            "legacy.read_data requires kind: 'calendar' | 'todos' | 'notes' | 'alarms' | 'memory'.",
+            "legacy.read_data requires kind: 'calendar' | 'todos' | 'reminders' | 'notes' | 'alarms' | 'memory'.",
         };
       }
       return {

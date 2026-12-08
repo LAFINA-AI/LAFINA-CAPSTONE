@@ -331,6 +331,19 @@ export const MultiActionCard: React.FC<MultiActionCardProps> = ({
                       onChangeText={text =>
                         onEditItemFields(item.id, {[field]: text || undefined})
                       }
+                      onEndEditing={
+                        field === 'time' || field === 'endTime'
+                          ? e => {
+                              const raw = e.nativeEvent.text.trim();
+                              const m = raw.match(/^(\d):([0-5]\d)$/);
+                              if (m) {
+                                onEditItemFields(item.id, {
+                                  [field]: `0${m[1]}:${m[2]}`,
+                                });
+                              }
+                            }
+                          : undefined
+                      }
                     />
                   ))}
                 </View>

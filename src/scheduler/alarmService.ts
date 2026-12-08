@@ -155,16 +155,22 @@ export const reconcileAlarms = (
       );
       if (isStale()) return;
       const existingById = new Map(alarms.map(a => [a.id, a.nextTriggerAt]));
-      db.transactionSync(tx => {
-        for (const entry of booked) {
-          if (!entry || typeof entry.id !== 'string') continue;
-          const nextIso =
-            typeof entry.nextTriggerMs === 'number' &&
+      const bookedById = new Map<string, string | null>();
+      for (const entry of booked) {
+        if (!entry || typeof entry.id !== 'string') continue;
+        bookedById.set(
+          entry.id,
+          typeof entry.nextTriggerMs === 'number' &&
             Number.isFinite(entry.nextTriggerMs)
-              ? new Date(entry.nextTriggerMs).toISOString()
-              : null;
-          if (existingById.get(entry.id) !== nextIso) {
-            alarmsStore.setNextTrigger(entry.id, nextIso, tx);
+            ? new Date(entry.nextTriggerMs).toISOString()
+            : null,
+        );
+      }
+      db.transactionSync(tx => {
+        for (const alarm of alarms) {
+          const nextIso = bookedById.get(alarm.id) ?? null;
+          if (existingById.get(alarm.id) !== nextIso) {
+            alarmsStore.setNextTrigger(alarm.id, nextIso, tx);
           }
         }
       });

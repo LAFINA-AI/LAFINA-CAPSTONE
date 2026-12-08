@@ -11,6 +11,9 @@ import {
   retryOfflineVoice,
 } from '../../scheduler/callDispatcher';
 import {deliveryStore} from '../../storage/deliveryStore';
+import {db} from '../../storage/database';
+import {remindersStore} from '../../storage/remindersStore';
+import {resolveReminderSource} from '../../storage/sourceReminders';
 import {
   silenceNativeIncomingCall,
   startNativeRingtone,
@@ -95,9 +98,36 @@ import {setKeepScreenOn} from '../../utils/keepScreenOn';
 import {useCommandReview} from '../hooks/useCommandReview';
 import {useChatReplyFormat} from '../hooks/useChatReplyFormat';
 import {CommandReviewCard} from '../components/chat/CommandReviewCard';
+import {MultiActionCard} from '../components/callLafina/cards/MultiActionCard';
+import {UstpCallSourceCard} from '../components/callLafina/UstpCallSourceCard';
+import {
+  UstpSourcesSheet,
+  type UstpSourcesTarget,
+} from '../components/chat/UstpSourcesSheet';
+import {containsPromptInjection} from '../../ai/voiceActions/actionSecurity';
+import {actionService} from '../../ai/voiceActions/actionService';
+import {
+  hasStructuredAction,
+  prepareStructuredReview,
+  SUGGESTED_CARD_NOTE,
+  type StructuredActionArgs,
+} from '../../ai/voiceActions/structuredAction';
+import {
+  cancelMultiItem,
+  reviseMultiItem,
+} from '../../ai/voiceActions/multiActionService';
+import type {
+  MultiActionBatchData,
+  MultiActionItemData,
+} from '../../ai/voiceActions/types';
+import type {LocalVoiceResult} from '../../cloud/voiceConversation/localVoiceData';
 import type {ConversationSnapshot} from '../../cloud/voiceConversation';
 import type {CallMeter} from '../hooks/callMeter';
-import {isExplicitSaveCommand} from '../../cloud/voiceConversation/turnPolicy';
+import {
+  hasDraftApproval,
+  isDraftCancel,
+  isExplicitSaveCommand,
+} from '../../cloud/voiceConversation/turnPolicy';
 
 const lafinaLogo = require('../../assets/new_lafina_app_logo/lafina_app_logo.png');
 
@@ -131,6 +161,10 @@ const CARD_INTENTS = new Set([
   'delete_task',
   'delete_time_block',
   'delete_note',
+  'create_alarm',
+  'update_alarm',
+  'delete_alarm',
+  'toggle_alarm',
 ]);
 
 /** LAFINA telling the student a card or draft is on screen. */
@@ -153,10 +187,18 @@ const GREETING_GATE_MAX_MS = 45_000;
 /** What the device made of one student turn, for the agent's planner tools. */
 type TurnOutcome =
   | {kind: 'card'; proposal: CommandProposal}
+  | {kind: 'batch'; batch: MultiActionBatchData}
   | {kind: 'saved' | 'cancelled' | 'settled'; reply: string}
   /** No card. `unresolved`: the planner needs a detail or refused. */
   | {kind: 'note'; reply: string; unresolved?: boolean}
   | {kind: 'none'};
+
+const describeBatchCard = (batch: MultiActionBatchData): string =>
+  `Grouped review card is now on screen (${
+    batch.items.length
+  } items: ${batch.items.map(i => i.title).join(', ')}). Card ID: ${
+    batch.id
+  }; revision: 1. Nothing is saved until the student says save it or taps Confirm All. Tell them briefly what the card includes and ask them to confirm.`;
 
 interface TurnReading {
   text: string;
@@ -247,6 +289,18 @@ export const IncomingCallScreen: React.FC<IncomingCallScreenProps> = ({
   const review = useCommandReview(userId, 'voice');
   const reviewRef = useRef(review);
   reviewRef.current = review;
+  const activeGenerationRef = useRef<number | null>(deliveryGeneration);
+  useEffect(() => {
+    activeGenerationRef.current = deliveryGeneration;
+  }, [deliveryGeneration, reminderId]);
+  const [activeMultiBatch, setActiveMultiBatch] =
+    useState<MultiActionBatchData | null>(null);
+  const activeMultiBatchRef = useRef<MultiActionBatchData | null>(null);
+  activeMultiBatchRef.current = activeMultiBatch;
+  const [batchBusy, setBatchBusy] = useState(false);
+  const [readResult, setReadResult] = useState<LocalVoiceResult | null>(null);
+  const [ustpSourcesTarget, setUstpSourcesTarget] =
+    useState<UstpSourcesTarget | null>(null);
   const [callState, setCallState] = useState<CallState>('ringing');
   const [resolution, setResolution] = useState<CallResolution | null>(null);
   const [snoozeMinutes, setSnoozeMinutes] = useState(5);
@@ -306,6 +360,8 @@ export const IncomingCallScreen: React.FC<IncomingCallScreenProps> = ({
   const onlineRef = useRef<OnlineReminderHandle | null>(null);
   const answeringRef = useRef(false);
   const decliningRef = useRef(false);
+  const retryingVoiceRef = useRef(false);
+  const appStateWaitCleanupRef = useRef<(() => void) | null>(null);
   const onlineFailedRef = useRef(false);
   const answeredAtRef = useRef<number | null>(null);
   const attemptRef = useRef(0);
@@ -319,6 +375,7 @@ export const IncomingCallScreen: React.FC<IncomingCallScreenProps> = ({
     kind: 'saved' | 'cancelled';
     reply: string;
   } | null>(null);
+  const lastAssistantReplyRef = useRef('');
   /**
    * Held while the app reads the reminder aloud. The online conversation
    * connects meanwhile and opens the microphone only once this resolves.
@@ -338,6 +395,9 @@ export const IncomingCallScreen: React.FC<IncomingCallScreenProps> = ({
   useEffect(
     () => () => {
       closingRef.current = true;
+      appStateWaitCleanupRef.current?.();
+      appStateWaitCleanupRef.current = null;
+      retryingVoiceRef.current = false;
       clearResultTimeout();
       if (snoozeTimerRef.current) {
         clearTimeout(snoozeTimerRef.current);
@@ -361,14 +421,21 @@ export const IncomingCallScreen: React.FC<IncomingCallScreenProps> = ({
   const resetPresentation = useCallback((): void => {
     attemptRef.current += 1;
     answeringRef.current = false;
+    retryingVoiceRef.current = false;
     decliningRef.current = false;
     onlineFailedRef.current = false;
     answeredAtRef.current = null;
     transitioningRef.current = false;
+    appStateWaitCleanupRef.current?.();
     greetingGateRef.current?.resolve();
     greetingGateRef.current = null;
     turnRef.current = null;
     lastDecisionRef.current = null;
+    lastAssistantReplyRef.current = '';
+    setActiveMultiBatch(null);
+    setBatchBusy(false);
+    setReadResult(null);
+    setUstpSourcesTarget(null);
     setAnswering(false);
     setOnlineCall(false);
     setOnlineView(false);
@@ -783,8 +850,13 @@ export const IncomingCallScreen: React.FC<IncomingCallScreenProps> = ({
           done = true;
           clearTimeout(timer);
           sub?.remove();
+          if (appStateWaitCleanupRef.current === finish) {
+            appStateWaitCleanupRef.current = null;
+          }
           resolve();
         };
+        appStateWaitCleanupRef.current?.();
+        appStateWaitCleanupRef.current = finish;
         const sub = AppState.addEventListener('change', next => {
           if (next === 'active') finish();
         });
@@ -872,7 +944,11 @@ export const IncomingCallScreen: React.FC<IncomingCallScreenProps> = ({
       }
     } catch (error) {
       console.error('[CallScreen] Could not answer reminder call:', error);
-      if (goOnline) void stopOnline();
+      if (goOnline) {
+        onlineFailedRef.current = true;
+        void stopOnline();
+        downgradeExternalVoiceToButtons(reminderId, userId);
+      }
       if (attempt === attemptRef.current && !closingRef.current) {
         setOnlineView(false);
         setReply(
@@ -912,6 +988,8 @@ export const IncomingCallScreen: React.FC<IncomingCallScreenProps> = ({
   const handleDecline = useCallback(async (): Promise<void> => {
     if (decliningRef.current || closingRef.current) return;
     decliningRef.current = true;
+    appStateWaitCleanupRef.current?.();
+    if (jsFallback) void stopNativeRingtone().catch(() => undefined);
     Vibration.cancel();
     attemptRef.current += 1;
     try {
@@ -924,7 +1002,14 @@ export const IncomingCallScreen: React.FC<IncomingCallScreenProps> = ({
     } finally {
       closeCallScreen();
     }
-  }, [closeCallScreen, deliveryGeneration, reminderId, stopOnline, userId]);
+  }, [
+    closeCallScreen,
+    deliveryGeneration,
+    jsFallback,
+    reminderId,
+    stopOnline,
+    userId,
+  ]);
 
   /** End after Answer: the reminder was received, so it is acknowledged. */
   const handleEndAnswered = useCallback(async (): Promise<void> => {
@@ -946,18 +1031,29 @@ export const IncomingCallScreen: React.FC<IncomingCallScreenProps> = ({
         reminderId,
         userId,
         speechProvider,
-        deliveryGeneration,
+        activeGenerationRef.current,
       );
     } catch (error) {
       console.error('[CallScreen] Could not end reminder call:', error);
     } finally {
       closeCallScreen();
     }
-  }, [closeCallScreen, deliveryGeneration, reminderId, stopOnline, userId]);
+  }, [closeCallScreen, reminderId, stopOnline, userId]);
 
   const handleReviewConfirm = useCallback(async (): Promise<string | null> => {
     const decision = await reviewRef.current.confirm({speakReply: false});
     if (!decision || closingRef.current) return null;
+    if (
+      decision.outcome?.status === 'applied' &&
+      decision.outcome.receipt.operation === 'reschedule_reminder'
+    ) {
+      const freshJob = deliveryStore.get(reminderId);
+      const freshGen =
+        freshJob?.userId === userId ? freshJob.generation : undefined;
+      if (typeof freshGen === 'number') {
+        activeGenerationRef.current = freshGen;
+      }
+    }
     setReply(decision.reply);
     lastDecisionRef.current = {
       kind: 'saved',
@@ -965,7 +1061,7 @@ export const IncomingCallScreen: React.FC<IncomingCallScreenProps> = ({
     };
     void onlineRef.current?.sendContext(`Planner update: ${decision.reply}`);
     return plainReply(decision.reply);
-  }, []);
+  }, [reminderId, userId]);
 
   const handleReviewCancel = useCallback((): string | null => {
     const decision = reviewRef.current.cancel();
@@ -978,6 +1074,89 @@ export const IncomingCallScreen: React.FC<IncomingCallScreenProps> = ({
     void onlineRef.current?.sendContext(`Planner update: ${decision.reply}`);
     return plainReply(decision.reply);
   }, []);
+
+  const handleConfirmBatchAll = useCallback(async (): Promise<string | null> => {
+    const batch = activeMultiBatchRef.current;
+    if (!batch || closingRef.current) return null;
+    setBatchBusy(true);
+    try {
+      const {batch: nextBatch, spokenSummary} =
+        await actionService.confirmMultiActionBatch(userId, batch, undefined, () => !closingRef.current);
+      if (closingRef.current) return null;
+      setActiveMultiBatch(nextBatch);
+      setReply(spokenSummary);
+      lastDecisionRef.current = {kind: 'saved', reply: spokenSummary};
+      void onlineRef.current?.sendContext(`Planner update: ${spokenSummary}`);
+      return spokenSummary;
+    } catch {
+      const msg =
+        'Those grouped actions could not be saved. Review the card before retrying.';
+      setNotice(msg);
+      return null;
+    } finally {
+      setBatchBusy(false);
+    }
+  }, [userId]);
+
+  const handleCancelBatchAll = useCallback((): string | null => {
+    const batch = activeMultiBatchRef.current;
+    if (!batch || closingRef.current) return null;
+    const {batch: nextBatch, spokenSummary} = actionService.cancelMultiActionBatch(
+      userId,
+      batch,
+    );
+    setActiveMultiBatch(nextBatch);
+    setReply(spokenSummary);
+    lastDecisionRef.current = {kind: 'cancelled', reply: spokenSummary};
+    void onlineRef.current?.sendContext(`Planner update: ${spokenSummary}`);
+    return spokenSummary;
+  }, [userId]);
+
+  const handleCancelBatchItem = useCallback((itemId: string): void => {
+    setActiveMultiBatch(prev => (prev ? {...cancelMultiItem(prev, itemId)} : null));
+  }, []);
+
+  const handleRetryBatchItem = useCallback(
+    async (itemId: string): Promise<void> => {
+      const batch = activeMultiBatchRef.current;
+      if (!batch || closingRef.current) return;
+      setBatchBusy(true);
+      try {
+        const {batch: nextBatch, spokenSummary} =
+          await actionService.retryMultiActionItem(userId, batch, itemId);
+        if (!closingRef.current) {
+          setActiveMultiBatch(nextBatch);
+          setReply(spokenSummary);
+        }
+      } finally {
+        setBatchBusy(false);
+      }
+    },
+    [userId],
+  );
+
+  const handleEditBatchItemTitle = useCallback(
+    (itemId: string, newTitle: string): void => {
+      setActiveMultiBatch(prev =>
+        prev ? {...reviseMultiItem(prev, itemId, {title: newTitle})} : null,
+      );
+    },
+    [],
+  );
+
+  const handleEditBatchItemFields = useCallback(
+    (
+      itemId: string,
+      patch: Partial<
+        Pick<MultiActionItemData, 'date' | 'time' | 'endTime' | 'body'>
+      >,
+    ): void => {
+      setActiveMultiBatch(prev =>
+        prev ? {...reviseMultiItem(prev, itemId, patch)} : null,
+      );
+    },
+    [],
+  );
 
   /**
    * Runs Acknowledge or Snooze once. The button shows its working state at
@@ -1026,10 +1205,16 @@ export const IncomingCallScreen: React.FC<IncomingCallScreenProps> = ({
     (minutes: number): Promise<void> =>
       settle(
         'snooze',
-        () => manualSnoozeCall(reminderId, userId, minutes, deliveryGeneration),
+        () =>
+          manualSnoozeCall(
+            reminderId,
+            userId,
+            minutes,
+            activeGenerationRef.current,
+          ),
         'LAFINA could not snooze this reminder. Please try again.',
       ),
-    [deliveryGeneration, reminderId, settle, userId],
+    [reminderId, settle, userId],
   );
 
   // The online agent's snooze_reminder tool. The dispatcher speaks the result
@@ -1040,7 +1225,7 @@ export const IncomingCallScreen: React.FC<IncomingCallScreenProps> = ({
         reminderId,
         userId,
         minutes,
-        deliveryGeneration,
+        activeGenerationRef.current,
       );
       if (!committed)
         return 'This call is already being handled. No additional snooze was saved.';
@@ -1059,17 +1244,22 @@ export const IncomingCallScreen: React.FC<IncomingCallScreenProps> = ({
       }
       return committed.result.message;
     },
-    [reminderId, userId, deliveryGeneration, stopOnline],
+    [reminderId, userId, stopOnline],
   );
 
   const handleManualAcknowledge = useCallback(
     (): Promise<void> =>
       settle(
         'acknowledge',
-        () => manualAcknowledgeCall(reminderId, userId, deliveryGeneration),
+        () =>
+          manualAcknowledgeCall(
+            reminderId,
+            userId,
+            activeGenerationRef.current,
+          ),
         'LAFINA could not acknowledge this reminder. Please try again.',
       ),
-    [deliveryGeneration, reminderId, settle, userId],
+    [reminderId, settle, userId],
   );
 
   /**
@@ -1080,8 +1270,22 @@ export const IncomingCallScreen: React.FC<IncomingCallScreenProps> = ({
     (
       planned: PrepareResult | null | undefined,
       message: string,
+      multiBatch?: MultiActionBatchData | null,
     ): TurnOutcome => {
       if (closingRef.current) return {kind: 'none'};
+      if (multiBatch) {
+        reviewRef.current.dismiss();
+        setActiveMultiBatch(multiBatch);
+        setReply(message);
+        setNotice('');
+        void onlineRef.current?.sendContext(
+          `Planner update: ${describeBatchCard(multiBatch)}`,
+        );
+        return {kind: 'batch', batch: multiBatch};
+      }
+      if (planned?.status === 'proposal') {
+        setActiveMultiBatch(null);
+      }
       reviewRef.current.present(planned);
       setReply(message);
       if (planned?.status === 'proposal') {
@@ -1102,7 +1306,9 @@ export const IncomingCallScreen: React.FC<IncomingCallScreenProps> = ({
       void onlineRef.current?.sendContext(
         stillOpen
           ? `Planner update: ${plain} ${describeCallCard(stillOpen)}`
-          : `Planner update: ${plain} No review card is on screen. If a detail is missing, ask only for that detail; do not ask the student to repeat the change.`,
+          : activeMultiBatchRef.current
+            ? `Planner update: ${plain} ${describeBatchCard(activeMultiBatchRef.current)}`
+            : `Planner update: ${plain} No review card is on screen. If a detail is missing, ask only for that detail; do not ask the student to repeat the change.`,
       );
       return {
         kind: 'note',
@@ -1123,7 +1329,7 @@ export const IncomingCallScreen: React.FC<IncomingCallScreenProps> = ({
           onlineMode: true,
           ringingCall: {
             reminderId,
-            generation: deliveryGeneration ?? 1,
+            generation: activeGenerationRef.current ?? 1,
           },
           reviewSurface: 'voice',
           // OnlineReminderConversation already persists turns to Chat History;
@@ -1131,7 +1337,11 @@ export const IncomingCallScreen: React.FC<IncomingCallScreenProps> = ({
           // are never duplicated and the 20-chat limit cannot block call actions.
           temporaryChat: true,
         });
-        return showPlannerResult(result.review, result.reply);
+        return showPlannerResult(
+          result.review,
+          result.reply,
+          result.multiBatch,
+        );
       } catch (error) {
         console.warn('[IncomingCallScreen] Online planner turn failed:', error);
         if (closingRef.current) return {kind: 'none'};
@@ -1146,7 +1356,7 @@ export const IncomingCallScreen: React.FC<IncomingCallScreenProps> = ({
         );
       }
     },
-    [deliveryGeneration, reminderId, showPlannerResult, userId],
+    [reminderId, showPlannerResult, userId],
   );
 
   /** Moves exactly the ringing reminder (a review card; nothing saved yet). */
@@ -1163,12 +1373,15 @@ export const IncomingCallScreen: React.FC<IncomingCallScreenProps> = ({
         },
         {
           surface: 'voice',
-          ringingCall: {reminderId, generation: deliveryGeneration ?? 1},
+          ringingCall: {
+            reminderId,
+            generation: activeGenerationRef.current ?? 1,
+          },
         },
       );
       return showPlannerResult(prepared, prepared.reply);
     },
-    [deliveryGeneration, reminderId, showPlannerResult, userId],
+    [reminderId, showPlannerResult, userId],
   );
 
   const handleOnlineTurn = useCallback(
@@ -1189,15 +1402,38 @@ export const IncomingCallScreen: React.FC<IncomingCallScreenProps> = ({
       const none = (): void => finish({kind: 'none'});
 
       // A spoken "confirm" / "cancel" answers the card on screen.
+      if (activeMultiBatchRef.current) {
+        if (hasDraftApproval(trimmed, lastAssistantReplyRef.current)) {
+          void handleConfirmBatchAll().then(saved =>
+            finish(saved ? {kind: 'saved', reply: saved} : {kind: 'none'}),
+          );
+          return;
+        }
+        if (isDraftCancel(trimmed)) {
+          const cancelled = handleCancelBatchAll();
+          finish(
+            cancelled ? {kind: 'cancelled', reply: cancelled} : {kind: 'none'},
+          );
+          return;
+        }
+      }
       if (reviewRef.current.proposal && !reviewRef.current.expired) {
-        // "Okay, save it, Lafina." reads as a save, not as talk.
-        if (SPOKEN_CONFIRM_RE.test(trimmed) || isExplicitSaveCommand(trimmed)) {
+        const destructive = reviewRef.current.proposal.destructive;
+        // "Okay, save it, Lafina." / "yes, remove all of them" confirms the card.
+        if (
+          SPOKEN_CONFIRM_RE.test(trimmed) ||
+          isExplicitSaveCommand(trimmed) ||
+          hasDraftApproval(trimmed, lastAssistantReplyRef.current, {destructive})
+        ) {
           void handleReviewConfirm().then(saved =>
             finish(saved ? {kind: 'saved', reply: saved} : {kind: 'none'}),
           );
           return;
         }
-        if (SPOKEN_CANCEL_RE.test(trimmed)) {
+        if (
+          SPOKEN_CANCEL_RE.test(trimmed) ||
+          isDraftCancel(trimmed, {destructive})
+        ) {
           const cancelled = handleReviewCancel();
           finish(
             cancelled ? {kind: 'cancelled', reply: cancelled} : {kind: 'none'},
@@ -1222,6 +1458,25 @@ export const IncomingCallScreen: React.FC<IncomingCallScreenProps> = ({
                 } minutes and the call is ending.`,
         });
         return;
+      }
+
+      // Revisable open card ("change it to 6pm", "rename it to...") edits the
+      // open draft rather than interpreting "to 6pm" as a snooze/reschedule of this call.
+      if (
+        reviewRef.current.proposal &&
+        !reviewRef.current.expired &&
+        reviewRef.current.proposal.draftFields &&
+        !/^(?:(?:call|ring|wake)\s+me\s+back|snooze\b)/i.test(trimmed)
+      ) {
+        const revised = reviseReviewedCommand(
+          userId,
+          reviewRef.current.proposal.operationId,
+          trimmed,
+        );
+        if (revised.status === 'proposal') {
+          finish(showPlannerResult(revised, revised.reply));
+          return;
+        }
       }
 
       // "Move it to 7 PM", "call me back at 8": this reminder, not a new task.
@@ -1263,7 +1518,7 @@ export const IncomingCallScreen: React.FC<IncomingCallScreenProps> = ({
       }
 
       const isDoneCommand =
-        /^(?:please\s+)?(?:i\s+(?:finished|completed|did)\s+(?:it|this|that)|mark\s+(?:it|this|that|the\s+(?:task|reminder))\s+(?:as\s+)?done|complete\s+(?:it|this|the\s+(?:task|reminder)))(?:\s+please)?[.!]*$/i.test(
+        /^(?:please\s+)?(?:i\s+(?:already\s+)?(?:finished|completed|did)\s+(?:it|this|that)|mark\s+(?:it|this|that|the\s+(?:task|reminder))\s+(?:as\s+)?done|complete\s+(?:it|this(?:\s+task)?|the\s+(?:task|reminder)))(?:\s+please)?[.!]*$/i.test(
           trimmed,
         );
       const isPlannerActionCommand =
@@ -1280,7 +1535,13 @@ export const IncomingCallScreen: React.FC<IncomingCallScreenProps> = ({
       const spokenIntent = parseIntentFastPath(trimmed);
       const isSpokenPlannerRequest =
         CARD_INTENTS.has(spokenIntent.intent) &&
-        !!(spokenIntent.title || spokenIntent.targetTitle) &&
+        !!(
+          spokenIntent.title ||
+          spokenIntent.targetTitle ||
+          spokenIntent.targetTime ||
+          spokenIntent.time ||
+          spokenIntent.bulkScope
+        ) &&
         (spokenIntent.confidence >= 0.9 ||
           /\b(?:add|create|schedule|remind|note|put|set|move|reschedule|postpone|delete|remove|cancel|mark|rename|change|block)\b/i.test(
             trimmed,
@@ -1291,8 +1552,28 @@ export const IncomingCallScreen: React.FC<IncomingCallScreenProps> = ({
         return;
       }
 
+      let targetTaskTitle = task;
+      if (isDoneCommand) {
+        try {
+          const rem = remindersStore.getReminderById(reminderId);
+          const src = rem ? resolveReminderSource(db, rem) : null;
+          if (src?.type === 'task' && src.id) {
+            const row = db.executeSync(
+              'SELECT title FROM tasks WHERE id = ? AND user_id = ? AND deleted_at IS NULL',
+              [src.id, userId],
+            ).rows?.[0];
+            if (typeof row?.title === 'string' && row.title.trim()) {
+              targetTaskTitle = row.title.trim();
+            }
+          }
+        } catch {
+          // Best-effort linked task lookup; fall back to call label.
+        }
+      }
       const routedPrompt =
-        isDoneCommand && task ? `Mark task "${task}" as done` : trimmed;
+        isDoneCommand && targetTaskTitle
+          ? `Mark task "${targetTaskTitle}" as done`
+          : trimmed;
       void runPlanner(routedPrompt).then(outcome => {
         finish(outcome);
         // Ending the call discards an unanswered card or hides a clarification,
@@ -1307,14 +1588,19 @@ export const IncomingCallScreen: React.FC<IncomingCallScreenProps> = ({
       });
     },
     [
+      handleCancelBatchAll,
+      handleConfirmBatchAll,
       handleManualAcknowledge,
       handleManualSnooze,
       handleReviewCancel,
       handleReviewConfirm,
       prepareMove,
+      reminderId,
       runPlanner,
+      showPlannerResult,
       snoozeMinutes,
       task,
+      userId,
     ],
   );
 
@@ -1350,9 +1636,13 @@ export const IncomingCallScreen: React.FC<IncomingCallScreenProps> = ({
           'Request cancelled because conversational turn updated.',
         );
       const open = latestPendingReview(userId, 'voice');
+      const openBatch = activeMultiBatchRef.current;
 
       if (name === 'confirm_draft') {
         if (outcome.kind === 'saved') return `Saved: ${outcome.reply}`;
+        if (openBatch) {
+          return 'Not saved yet: the student has not confirmed the grouped card. Ask whether to save it; when they say confirm all or tap Confirm All, the app saves it and tells you.';
+        }
         if (open)
           return 'Not saved yet: the student has not said to save this card. Ask whether to save it; when they say confirm or tap Confirm, the app saves it and tells you.';
         const last = lastDecisionRef.current;
@@ -1364,6 +1654,10 @@ export const IncomingCallScreen: React.FC<IncomingCallScreenProps> = ({
       }
       if (name === 'cancel_draft') {
         if (outcome.kind === 'cancelled') return `Cancelled: ${outcome.reply}`;
+        if (openBatch) {
+          const cancelled = handleCancelBatchAll();
+          if (cancelled) return `Cancelled: ${cancelled}`;
+        }
         if (open)
           return 'The card is still on screen. The app cancels it when the student says cancel or taps Cancel. Nothing was saved.';
         return 'No card is open. Nothing was saved.';
@@ -1372,6 +1666,8 @@ export const IncomingCallScreen: React.FC<IncomingCallScreenProps> = ({
       switch (outcome.kind) {
         case 'card':
           return describeCallCard(outcome.proposal);
+        case 'batch':
+          return describeBatchCard(outcome.batch);
         case 'saved':
           return `Already saved: ${outcome.reply} Do not prepare it again.`;
         case 'cancelled':
@@ -1397,10 +1693,14 @@ export const IncomingCallScreen: React.FC<IncomingCallScreenProps> = ({
           }
         }
       }
+      if (openBatch && name !== 'revise_draft') {
+        return describeBatchCard(openBatch);
+      }
       if (open && name !== 'revise_draft') return describeCallCard(open);
       // The device saw no planner request in these words, but the agent did
       // (including a revision to an open card): read the same words once more
       // with the planner (a card at most).
+      let freshNote: string | null = null;
       if (reading?.text) {
         const fresh = await runPlanner(reading.text);
         if (!isCurrent() || closingRef.current)
@@ -1408,15 +1708,79 @@ export const IncomingCallScreen: React.FC<IncomingCallScreenProps> = ({
             'Request cancelled because conversational turn updated.',
           );
         if (fresh.kind === 'card') return describeCallCard(fresh.proposal);
+        if (fresh.kind === 'batch') return describeBatchCard(fresh.batch);
         if (fresh.kind === 'note') {
-          if (open) return describeCallCard(open);
-          return `${fresh.reply} No review card is on screen. If a detail is missing, ask only for that detail; do not ask the student to repeat the change.`;
+          freshNote = fresh.reply;
         }
       }
+      const rawAction =
+        typeof _parameters.action === 'string'
+          ? _parameters.action.trim().toLowerCase()
+          : '';
+      const rawReq =
+        typeof _parameters.request === 'string' ? _parameters.request.trim() : '';
+      const rawTitle =
+        typeof _parameters.title === 'string' ? _parameters.title.trim() : '';
+      const rawDetails =
+        typeof _parameters.details === 'string' ? _parameters.details.trim() : '';
+      const modelAskedDelete =
+        rawAction.startsWith('delete') ||
+        (/\b(?:delete|remove|clear|erase|wipe|drop)\b/i.test(
+          `${reading?.text ?? ''} ${rawReq}`,
+        ) &&
+          Boolean(rawReq || rawTitle));
+      if (modelAskedDelete) {
+        const candidate = rawReq || (rawTitle ? `delete ${rawTitle}` : '');
+        if (
+          candidate &&
+          !containsPromptInjection(candidate) &&
+          parseIntentFastPath(candidate).intent.startsWith('delete_')
+        ) {
+          const delOutcome = await runPlanner(candidate);
+          if (!isCurrent() || closingRef.current)
+            throw new Error(
+              'Request cancelled because conversational turn updated.',
+            );
+          if (delOutcome.kind === 'card') {
+            actionService.markSuggestedCard(delOutcome.proposal.operationId);
+            return `${describeCallCard(delOutcome.proposal)} ${SUGGESTED_CARD_NOTE}`;
+          }
+          if (delOutcome.kind === 'batch') return describeBatchCard(delOutcome.batch);
+          if (delOutcome.kind === 'note') {
+            return `${delOutcome.reply} No review card is on screen.`;
+          }
+        }
+      }
+      if (
+        hasStructuredAction(_parameters as StructuredActionArgs) &&
+        ![rawReq, rawTitle, rawDetails].some(
+          val => val && containsPromptInjection(val),
+        )
+      ) {
+        const planned = prepareStructuredReview(
+          userId,
+          _parameters as StructuredActionArgs,
+          'voice',
+        );
+        if (planned) {
+          const structuredOutcome = showPlannerResult(planned, planned.reply);
+          if (structuredOutcome.kind === 'card') {
+            actionService.markSuggestedCard(structuredOutcome.proposal.operationId);
+            return `${describeCallCard(structuredOutcome.proposal)} ${SUGGESTED_CARD_NOTE}`;
+          }
+          if (structuredOutcome.kind === 'note') {
+            return `${structuredOutcome.reply} No review card is on screen. If a detail is missing, ask only for that detail; do not ask the student to repeat the change.`;
+          }
+        }
+      }
+      if (openBatch) return describeBatchCard(openBatch);
       if (open) return describeCallCard(open);
+      if (freshNote) {
+        return `${freshNote} No review card is on screen. If a detail is missing, ask only for that detail; do not ask the student to repeat the change.`;
+      }
       return 'No planner change was found in what the student said, so nothing was changed. Ask what they would like to change.';
     },
-    [runPlanner, showPlannerResult, userId],
+    [handleCancelBatchAll, runPlanner, showPlannerResult, userId],
   );
 
   const handleOnlineSnapshot = useCallback(
@@ -1429,7 +1793,12 @@ export const IncomingCallScreen: React.FC<IncomingCallScreenProps> = ({
         .reverse()
         .find(turn => turn.role === 'assistant');
       if (latestUser) setTranscript(latestUser.text);
-      if (latestAssistant) setReply(latestAssistant.text);
+      if (latestAssistant) {
+        setReply(latestAssistant.text);
+        if (latestAssistant.status !== 'provisional') {
+          lastAssistantReplyRef.current = latestAssistant.text;
+        }
+      }
       // LAFINA said a card is on screen. If none is there once the device has
       // finished reading the student's words, say so and tell the agent.
       if (
@@ -1450,7 +1819,7 @@ export const IncomingCallScreen: React.FC<IncomingCallScreenProps> = ({
             check.timer = setTimeout(verify, CARD_CLAIM_GRACE_MS);
             return;
           }
-          if (reviewRef.current.proposal) return;
+          if (reviewRef.current.proposal || activeMultiBatchRef.current) return;
           setNotice(NO_CARD_NOTE);
           void onlineRef.current?.sendContext(NO_CARD_CONTEXT);
         };
@@ -1486,12 +1855,19 @@ export const IncomingCallScreen: React.FC<IncomingCallScreenProps> = ({
         await stopOnline();
         if (closingRef.current || attempt !== attemptRef.current) return;
         // Offline voice (or the buttons) takes over: show the offline call.
+        const hadOpenCard = Boolean(
+          reviewRef.current.proposal || activeMultiBatchRef.current,
+        );
+        if (hadOpenCard) {
+          reviewRef.current.cancel({silent: true});
+          setActiveMultiBatch(null);
+        }
         setOnlineView(false);
         const fallbackMessage = `${message} ${
           canFallBack
             ? 'Switching to offline voice.'
             : 'Use Acknowledge or Snooze below.'
-        }`;
+        }${hadOpenCard ? ' Your unsaved draft was cleared.' : ''}`;
         setNotice(fallbackMessage);
         setReply(fallbackMessage);
         if (!canFallBack) {
@@ -1525,29 +1901,83 @@ export const IncomingCallScreen: React.FC<IncomingCallScreenProps> = ({
 
   /** User-triggered restart of offline voice capture ("Tap to speak"). */
   const handleRetryOfflineVoice = useCallback((): void => {
-    if (closingRef.current || resolvedRef.current || pendingActionRef.current) {
+    if (
+      closingRef.current ||
+      resolvedRef.current ||
+      pendingActionRef.current ||
+      retryingVoiceRef.current
+    ) {
       return;
     }
     if (alertPrefsRef.current.callAnswerMode === 'buttons_only') return;
+    const attempt = attemptRef.current;
+    retryingVoiceRef.current = true;
     void (async () => {
       try {
         const permission = await PermissionsAndroid.request(
           PermissionsAndroid.PERMISSIONS.RECORD_AUDIO,
         );
-        if (closingRef.current || resolvedRef.current) return;
+        if (
+          closingRef.current ||
+          resolvedRef.current ||
+          pendingActionRef.current ||
+          attempt !== attemptRef.current
+        ) {
+          return;
+        }
         if (permission !== PermissionsAndroid.RESULTS.GRANTED) {
           setReply(
             'Microphone permission is unavailable. Use Acknowledge or Snooze below.',
           );
           return;
         }
+        if (
+          Platform.OS === 'android' &&
+          process.env.NODE_ENV !== 'test' &&
+          AppState.currentState !== 'active'
+        ) {
+          await new Promise<void>(resolve => {
+            let done = false;
+            const finish = () => {
+              if (done) return;
+              done = true;
+              clearTimeout(timer);
+              sub?.remove();
+              if (appStateWaitCleanupRef.current === finish) {
+                appStateWaitCleanupRef.current = null;
+              }
+              resolve();
+            };
+            appStateWaitCleanupRef.current?.();
+            appStateWaitCleanupRef.current = finish;
+            const sub = AppState.addEventListener('change', next => {
+              if (next === 'active') finish();
+            });
+            const timer = setTimeout(finish, 2000);
+          });
+        }
+        if (
+          closingRef.current ||
+          resolvedRef.current ||
+          pendingActionRef.current ||
+          attempt !== attemptRef.current ||
+          (Platform.OS === 'android' &&
+            process.env.NODE_ENV !== 'test' &&
+            AppState.currentState !== 'active')
+        ) {
+          return;
+        }
+        if (!retryOfflineVoice(reminderId, userId) && !closingRef.current) {
+          setReply(
+            'Offline voice is not ready right now. Use Acknowledge or Snooze below.',
+          );
+        }
       } catch {
-        return;
-      }
-      if (!retryOfflineVoice(reminderId, userId) && !closingRef.current) {
-        setReply(
-          'Offline voice is not ready right now. Use Acknowledge or Snooze below.',
-        );
+        // Ignore permission dialog cancellation
+      } finally {
+        if (attempt === attemptRef.current) {
+          retryingVoiceRef.current = false;
+        }
       }
     })();
   }, [reminderId, userId]);
@@ -1622,7 +2052,7 @@ export const IncomingCallScreen: React.FC<IncomingCallScreenProps> = ({
 
   if (!visible) return null;
 
-  const reviewCard = review.proposal ? (
+  const singleOrMultiCard = review.proposal ? (
     <CommandReviewCard
       proposal={review.proposal}
       expired={review.expired}
@@ -1643,7 +2073,42 @@ export const IncomingCallScreen: React.FC<IncomingCallScreenProps> = ({
       editError={review.editError}
       testIDPrefix="reminder-call-review"
     />
-  ) : undefined;
+  ) : activeMultiBatch ? (
+    <MultiActionCard
+      batch={activeMultiBatch}
+      busy={batchBusy}
+      onConfirmAll={() => void handleConfirmBatchAll()}
+      onCancelAll={handleCancelBatchAll}
+      onCancelItem={handleCancelBatchItem}
+      onRetryItem={itemId => void handleRetryBatchItem(itemId)}
+      onDismiss={() => setActiveMultiBatch(null)}
+      onEditItemTitle={handleEditBatchItemTitle}
+      onEditItemFields={handleEditBatchItemFields}
+      testIDPrefix="reminder-call-multi"
+    />
+  ) : null;
+
+  const ustpCard =
+    readResult &&
+    typeof readResult !== 'string' &&
+    'ustpSearch' in readResult &&
+    readResult.ustpSearch ? (
+      <UstpCallSourceCard
+        result={readResult}
+        onDismiss={() => setReadResult(null)}
+        onSeePassages={passageIds =>
+          setUstpSourcesTarget({kind: 'used', passageIds})
+        }
+      />
+    ) : null;
+
+  const reviewCard =
+    singleOrMultiCard || ustpCard ? (
+      <>
+        {singleOrMultiCard}
+        {ustpCard}
+      </>
+    ) : undefined;
 
   const themed = {
     container: {backgroundColor: colors.background},
@@ -1891,16 +2356,23 @@ export const IncomingCallScreen: React.FC<IncomingCallScreenProps> = ({
             onSpokenTurn={handleOnlineTurn}
             onSnooze={handleAgentSnooze}
             onPlannerTool={handlePlannerTool}
+            onReadResult={setReadResult}
             beforeAudio={waitForGreeting}
             getCallState={() => {
               const open =
                 reviewRef.current.proposal && !reviewRef.current.expired
                   ? reviewRef.current.proposal
                   : null;
-              return open ? describeCallCard(open) : null;
+              if (open) return describeCallCard(open);
+              const batch = activeMultiBatchRef.current;
+              return batch ? describeBatchCard(batch) : null;
             }}
           />
         ) : null}
+        <UstpSourcesSheet
+          target={ustpSourcesTarget}
+          onClose={() => setUstpSourcesTarget(null)}
+        />
       </SafeAreaView>
     </Modal>
   );

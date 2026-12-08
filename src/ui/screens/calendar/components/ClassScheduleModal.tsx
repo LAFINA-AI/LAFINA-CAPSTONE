@@ -1,4 +1,4 @@
-import React, {useEffect, useState} from 'react';
+import React, {useEffect, useRef, useState} from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -85,6 +85,7 @@ export const ClassScheduleModal: React.FC<ClassScheduleModalProps> = ({
   // school details come only from a reviewed COR (CorReviewFlow).
   const [defaultSection, setDefaultSection] = useState('');
   const [corReviewOpen, setCorReviewOpen] = useState(false);
+  const corBackHandlerRef = useRef<(() => boolean) | null>(null);
   const [showStartPicker, setShowStartPicker] = useState(false);
   const [showEndPicker, setShowEndPicker] = useState(false);
   const [isScanning, setIsScanning] = useState(false);
@@ -1063,10 +1064,15 @@ export const ClassScheduleModal: React.FC<ClassScheduleModalProps> = ({
         <Modal
           visible
           animationType="slide"
-          onRequestClose={() => setCorReviewOpen(false)}
+          onRequestClose={() => {
+            if (!corBackHandlerRef.current?.()) {
+              setCorReviewOpen(false);
+            }
+          }}
         >
           <CorReviewFlow
             userId={userId}
+            backHandlerRef={corBackHandlerRef}
             onClose={outcome => {
               setCorReviewOpen(false);
               if (outcome.status === 'confirmed') {

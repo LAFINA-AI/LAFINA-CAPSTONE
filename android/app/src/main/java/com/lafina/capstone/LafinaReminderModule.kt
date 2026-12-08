@@ -141,6 +141,7 @@ class LafinaReminderModule(private val reactContext: ReactApplicationContext) :
       synchronized(DELIVERY_LOCK) {
         ensureLegacyCutover(reactContext)
         for (registration in registry(reactContext).list()) {
+          val bookedExact = bookedExactByReminder[registration.identity.reminderId]
           result.pushMap(Arguments.createMap().apply {
             putString("reminderId", registration.identity.reminderId)
             putString("ownerId", registration.identity.ownerId)
@@ -148,7 +149,7 @@ class LafinaReminderModule(private val reactContext: ReactApplicationContext) :
             putDouble("triggerAtMs", registration.triggerAtMs.toDouble())
             putString("style", registration.style)
             putBoolean("armed", isRegistrationArmed(reactContext, registration))
-            putBoolean("exact", exactAllowed)
+            putBoolean("exact", exactAllowed && (bookedExact ?: true))
           })
         }
       }
@@ -494,12 +495,20 @@ class LafinaReminderModule(private val reactContext: ReactApplicationContext) :
   @ReactMethod
   fun startRingtone(promise: Promise) {
     try {
+      if (reactContext.lifecycleState != LifecycleState.RESUMED) {
+        promise.resolve(false)
+        return
+      }
       val prefs = AlertPreferencesStoreNative.read(reactContext)
       if (prefs.callRingtoneUri == AlertPreferencesContract.TONE_SILENT) {
         promise.resolve(true)
         return
       }
       synchronized(this) {
+        if (reactContext.lifecycleState != LifecycleState.RESUMED) {
+          promise.resolve(false)
+          return
+        }
         if (activeRingtone == null) {
           val customUri = prefs.callRingtoneUri?.let { Uri.parse(it) }
           val fallbackUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
@@ -512,7 +521,12 @@ class LafinaReminderModule(private val reactContext: ReactApplicationContext) :
               }
             }) ?: RingtoneManager.getRingtone(reactContext, fallbackUri)
         }
-        activeRingtone?.let { if (!it.isPlaying) it.play() }
+        activeRingtone?.let {
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            it.isLooping = true
+          }
+          if (!it.isPlaying) it.play()
+        }
       }
       promise.resolve(true)
     } catch (e: Exception) {
@@ -612,9 +626,24 @@ class LafinaReminderModule(private val reactContext: ReactApplicationContext) :
     /** Notify-only reminders; same per-reminder tag, so each reminder has its own notification. */
     const val REMINDER_NOTIFICATION_ID = 7303
     private const val LOCK_SCREEN_CALL_REQUEST_CODE = 7305
+    private const val SHOW_ALARM_CLOCK_REQUEST_CODE = 7306
 
     /** One lock per process for registry, cutover and claims (receiver vs. bridge threads). */
     private val DELIVERY_LOCK = Any()
+    /** Tracks whether each armed reminder was booked exact (under DELIVERY_LOCK). */
+    private val bookedExactByReminder = HashMap<String, Boolean>()
+    /** Shared timed WakeLock so GC never finalizes a held local WakeLock reference. */
+    @Volatile private var triggerWakeLock: PowerManager.WakeLock? = null
+
+    /** Benign showIntent for AlarmClockInfo: tapping the system alarm chip opens LAFINA without ringing early. */
+    private fun alarmClockShowPendingIntent(context: Context): PendingIntent =
+        PendingIntent.getActivity(
+            context,
+            SHOW_ALARM_CLOCK_REQUEST_CODE,
+            Intent(context, MainActivity::class.java).apply {
+              addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
 
     private fun registry(context: Context): DeliveryRegistryCore =
         DeliveryRegistryCore(
@@ -672,7 +701,7 @@ class LafinaReminderModule(private val reactContext: ReactApplicationContext) :
           if (!registration.notifyOnly) {
             // Call-style reminders use setAlarmClock (exempt from Android Doze
             // 9-minute throttling and OEM background deferral, matching LafinaAlarms).
-            val showIntent = callActivityPendingIntent(context, registration, ACTION_CALL)
+            val showIntent = alarmClockShowPendingIntent(context)
             alarmManager.setAlarmClock(
                 AlarmManager.AlarmClockInfo(registration.triggerAtMs, showIntent),
                 pendingIntent)
@@ -682,19 +711,23 @@ class LafinaReminderModule(private val reactContext: ReactApplicationContext) :
                 registration.triggerAtMs,
                 pendingIntent)
           }
+          bookedExactByReminder[registration.identity.reminderId] = true
           return true
         } catch (_: SecurityException) {
           alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, registration.triggerAtMs, pendingIntent)
+          bookedExactByReminder[registration.identity.reminderId] = false
           return false
         }
       } else {
         alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, registration.triggerAtMs, pendingIntent)
+        bookedExactByReminder[registration.identity.reminderId] = false
       }
       return false
     }
 
     fun cancelScheduledAlarm(context: Context, reminderId: String, removePersisted: Boolean) {
       synchronized(DELIVERY_LOCK) {
+        bookedExactByReminder.remove(reminderId)
         if (removePersisted) {
           clearPendingCallIfOwnedBy(context, reminderId)
           val notifications = NotificationManagerCompat.from(context)
@@ -840,10 +873,15 @@ class LafinaReminderModule(private val reactContext: ReactApplicationContext) :
     /** Brief CPU wake lock so Doze cannot re-suspend before the full-screen call launches. */
     private fun holdBriefTriggerWakeLock(context: Context) {
       try {
-        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
-        val lock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "lafina:reminder-trigger")
-        lock.setReferenceCounted(false)
-        lock.acquire(8_000L)
+        synchronized(DELIVERY_LOCK) {
+          val lock = triggerWakeLock ?: (context.applicationContext
+              .getSystemService(Context.POWER_SERVICE) as? PowerManager)
+              ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "lafina:reminder-trigger")
+              ?.apply { setReferenceCounted(false) }
+              ?.also { triggerWakeLock = it }
+              ?: return
+          lock.acquire(8_000L)
+        }
       } catch (_: Exception) {
       }
     }
@@ -1178,11 +1216,7 @@ class LafinaReminderModule(private val reactContext: ReactApplicationContext) :
       if (canScheduleExact) {
         try {
           if (useAlarmClock) {
-            val showIntent = PendingIntent.getActivity(
-                context,
-                IDENTITY_REQUEST_CODE,
-                mainCallIntent(context, identity, "", ACTION_CALL),
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            val showIntent = alarmClockShowPendingIntent(context)
             alarms.setAlarmClock(AlarmManager.AlarmClockInfo(at, showIntent), intent)
           } else {
             alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, intent)

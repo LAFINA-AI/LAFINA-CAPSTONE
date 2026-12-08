@@ -312,6 +312,12 @@ export async function executeMultiActionBatch(
     item.status = 'saving';
     const operationId = `call-batch:${batch.id}:${item.id}`;
     try {
+      if (item.time !== undefined) {
+        item.time = padSingleDigitWallTime(item.time);
+      }
+      if (item.endTime !== undefined) {
+        item.endTime = padSingleDigitWallTime(item.endTime);
+      }
       if (!['task', 'event', 'reminder', 'note'].includes(item.kind))
         throw new Error('Unsupported item kind.');
       if (!item.title.trim() || item.title.length > 200)
@@ -526,11 +532,21 @@ export async function executeMultiActionBatch(
   };
 }
 
+const padSingleDigitWallTime = (raw: string): string => {
+  const normalized = normalizeMultiTimeInput(raw) ?? raw;
+  const trimmed = normalized.trim();
+  const single = /^(\d):([0-5]\d)$/.exec(trimmed);
+  return single ? `0${single[1]}:${single[2]}` : trimmed;
+};
+
 const normalizeMultiTimeInput = (raw: string | undefined): string | undefined => {
   if (!raw) return raw;
+  // Match canonical 2-digit HH:MM without trimming so typing a trailing space
+  // before "AM"/"PM" (e.g. "12:00 PM") is preserved, and leave single-digit H:MM
+  // untouched while typing "3:00 PM".
+  const hhmm = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(raw);
+  if (hhmm) return `${hhmm[1]}:${hhmm[2]}`;
   const trimmed = raw.trim();
-  const hhmm = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(trimmed);
-  if (hhmm) return `${hhmm[1].padStart(2, '0')}:${hhmm[2]}`;
   const ampm = /^(\d{1,2})(?::([0-5]\d))?\s*(am|pm|a\.m\.|p\.m\.)$/i.exec(
     trimmed,
   );
@@ -561,6 +577,10 @@ export function reviseMultiItem(
   for (const key of Object.keys(patch))
     if (!['title', 'date', 'time', 'endTime', 'body', 'priority'].includes(key))
       throw new Error('Unsupported grouped edit.');
+  const hasEndTimePatch = Object.prototype.hasOwnProperty.call(
+    patch,
+    'endTime',
+  );
   const normalizedPatch: Partial<MultiActionItemData> = {
     ...patch,
     ...(patch.time !== undefined
@@ -573,6 +593,7 @@ export function reviseMultiItem(
   Object.assign(target, normalizedPatch);
   if (
     target.kind === 'event' &&
+    !hasEndTimePatch &&
     target.time &&
     isWallTime(target.time) &&
     !target.endTime

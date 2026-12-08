@@ -61,7 +61,10 @@ import {useReducedMotion} from '../../hooks/useReducedMotion';
 import type {CommandReviewState} from '../../hooks/useCommandReview';
 import {ActionCardHost} from '../callLafina/ActionCardHost';
 import {CardSaveExit} from '../callLafina/CardSaveExit';
-import {isToolExecutionPermitted} from '../../../ai/voiceActions/actionSecurity';
+import {
+  containsPromptInjection,
+  isToolExecutionPermitted,
+} from '../../../ai/voiceActions/actionSecurity';
 import {actionService} from '../../../ai/voiceActions/actionService';
 import type {
   MemoryProposalData,
@@ -1188,8 +1191,8 @@ export const VoiceConversationPanel: React.FC<VoiceConversationPanelProps> = ({
         }
         case 'note': {
           lastOfflineUstpQuery.current = null;
-          // Usually a missing day or time; the next answer fills it in.
-          if (newRequest || completesClarify)
+          // Usually a missing day or time question; the next answer fills it in.
+          if ((newRequest || completesClarify) && /\?/.test(result.reply))
             pendingClarify.current = {text: request, at: Date.now()};
           setLocalNote(result.reply);
           return speakable(result.reply);
@@ -1372,7 +1375,7 @@ export const VoiceConversationPanel: React.FC<VoiceConversationPanelProps> = ({
         return `Okay, I won't save it. ${goodbyeLine}`;
       }
 
-      if (isDraftCancel(trimmed)) {
+      if (isDraftCancel(trimmed, {destructive: Boolean(pending?.destructive)})) {
         askedBeforeLeaving.current = false;
         pendingSkill.current = null;
         pendingClarify.current = null;
@@ -1449,6 +1452,7 @@ export const VoiceConversationPanel: React.FC<VoiceConversationPanelProps> = ({
       if (
         hasDraftApproval(trimmed, lastAssistantText, {
           cardJustShown: cardJustShown && openCount > 0,
+          destructive: Boolean(pending?.destructive),
         })
       ) {
         if (openCount === 0) {
@@ -1691,6 +1695,7 @@ export const VoiceConversationPanel: React.FC<VoiceConversationPanelProps> = ({
       }
       if (
         pending &&
+        (pending.draftFields || pending.reminderDelivery !== null) &&
         (shownCardRef.current === 'review' || openCount === 1) &&
         (isVoiceDraftRevision(changeTrimmed) ||
           (hasRevisionDelta &&
@@ -2066,6 +2071,8 @@ export const VoiceConversationPanel: React.FC<VoiceConversationPanelProps> = ({
       // whole conversation, may save it. A "yes but…", a time, a question or
       // a no is never enough.
       const turn = lastStudentTurn.current;
+      const targetIsDestructive =
+        target?.kind === 'review' && Boolean(pending?.destructive);
       if (
         target &&
         !approval &&
@@ -2073,7 +2080,7 @@ export const VoiceConversationPanel: React.FC<VoiceConversationPanelProps> = ({
         !turn.used &&
         Date.now() - turn.at < PLAIN_APPROVAL_WINDOW_MS &&
         turn.cardIds.has(target.id) &&
-        isPlainApproval(turn.text)
+        isPlainApproval(turn.text, {destructive: targetIsDestructive})
       ) {
         turn.used = true;
         const outcome = await saveOpenCard(target.kind, 'voice');
@@ -2199,11 +2206,21 @@ export const VoiceConversationPanel: React.FC<VoiceConversationPanelProps> = ({
               (skillAsk?.kind === 'launch' ? skillAsk.launch.skill : 'hub'),
           )}, not to add anything to their planner. No card was prepared. The app opens the skill; say nothing more.`;
       }
+      // Normalize alias actions emitted by the voice agent before dispatch.
+      if (
+        name === 'prepare_lafina_action' &&
+        parameters.action === 'update_event'
+      ) {
+        parameters = {...parameters, action: 'update_time_block'};
+      }
       // Legacy model tool arguments cannot invent or replace a student's request.
       // New structured tools keep their validated on-screen review contracts.
       if (
         name === 'prepare_lafina_action' &&
-        isCompoundVoiceRequest(lastUserRequest.current)
+        isCompoundVoiceRequest(lastUserRequest.current) &&
+        !/\b(?:delete|remove|cancel|clear|erase|wipe|mark|complete|reopen|pin|unpin|rename|update|edit|move|reschedule)\b/i.test(
+          lastUserRequest.current,
+        )
       ) {
         // Older agents still call the single-item tool for a grouped request.
         // Build the review from the student's words instead of rejecting the
@@ -2213,6 +2230,24 @@ export const VoiceConversationPanel: React.FC<VoiceConversationPanelProps> = ({
       }
       if (name === 'prepare_lafina_action') {
         const fields = parameters as StructuredActionArgs;
+        const rawAction =
+          typeof fields.action === 'string' ? fields.action.trim() : '';
+        const lastAssistantTurn =
+          [...(conversationRef.current?.snapshot.turns ?? [])]
+            .reverse()
+            .find(t => t.role === 'assistant' && t.status !== 'provisional')
+            ?.text ?? '';
+        const userWantsDelete =
+          /\b(?:delete|remove|clear|erase|wipe|cancel|get\s+rid\s+of|burahin|alisin|tanggalin|drop|scratch)\b/i.test(
+            lastUserRequest.current,
+          ) ||
+          (isPlainApproval(lastUserRequest.current, {destructive: true}) &&
+            /\b(?:delete|remove|clear|erase|wipe|get\s+rid\s+of)\b/i.test(
+              lastAssistantTurn,
+            ));
+        if (rawAction.startsWith('delete_') && !userWantsDelete) {
+          return 'No action was prepared: ask the student to confirm what they want removed before preparing a delete card.';
+        }
         // A save may be landing right now; decide after it, not before.
         if (saveInFlight.current) {
           await saveInFlight.current;
@@ -2331,7 +2366,13 @@ export const VoiceConversationPanel: React.FC<VoiceConversationPanelProps> = ({
         }
         // Compatibility for an older agent: parse only actual finalized user
         // turns, never the tool's rewritten request. Modern agents supply fields.
-        if (voiceTurns.current.some(isVoiceScheduleStart)) {
+        if (
+          !userWantsDelete &&
+          !/\b(?:overdue|mark|complete|move|reschedule|update|edit|alarm)\b/i.test(
+            lastUserRequest.current,
+          ) &&
+          voiceTurns.current.some(isVoiceScheduleStart)
+        ) {
           const draft = groundedVoiceDraft(voiceTurns.current, new Date());
           if (draft.kind === 'clarify') {
             setLocalNote(draft.reply);
@@ -2387,6 +2428,111 @@ export const VoiceConversationPanel: React.FC<VoiceConversationPanelProps> = ({
           executedTurn.current.text === lastUserRequest.current
         ) {
           return `Done. Already executed on device: ${executedTurn.current.reply}`;
+        }
+        if (userWantsDelete) {
+          const prevPending = pending;
+          let delReview = lastUserRequest.current
+            ? await chatOrchestrator
+                .reviewSpokenTurn(owner, lastUserRequest.current, {
+                  onlineMode: true,
+                  actionSessionId: actionSession.current,
+                  isCurrent,
+                })
+                .catch(() => null)
+            : null;
+          let fromModelSuggestion = false;
+          if (!isCurrent()) {
+            if (
+              delReview?.kind === 'proposal' &&
+              delReview.review.status === 'proposal'
+            ) {
+              cancelReviewedCommand(owner, delReview.review.proposal.operationId);
+            }
+            throw new Error(
+              'Request cancelled because conversational turn updated.',
+            );
+          }
+          if (
+            !(
+              delReview?.kind === 'proposal' &&
+              delReview.review.status === 'proposal'
+            )
+          ) {
+            const candidate =
+              typeof fields.request === 'string' && fields.request.trim()
+                ? fields.request.trim()
+                : typeof fields.title === 'string' && fields.title.trim()
+                ? `delete ${fields.title.trim()}`
+                : '';
+            if (
+              candidate &&
+              !containsPromptInjection(candidate) &&
+              parseIntentFastPath(candidate).intent.startsWith('delete_')
+            ) {
+              const candReview = await chatOrchestrator
+                .reviewSpokenTurn(owner, candidate, {
+                  onlineMode: false,
+                  actionSessionId: actionSession.current,
+                  isCurrent,
+                })
+                .catch(() => null);
+              if (!isCurrent()) {
+                if (
+                  candReview?.kind === 'proposal' &&
+                  candReview.review.status === 'proposal'
+                ) {
+                  cancelReviewedCommand(
+                    owner,
+                    candReview.review.proposal.operationId,
+                  );
+                }
+                throw new Error(
+                  'Request cancelled because conversational turn updated.',
+                );
+              }
+              if (candReview) {
+                delReview = candReview;
+                fromModelSuggestion = true;
+              }
+            }
+          }
+          if (
+            delReview?.kind === 'proposal' &&
+            delReview.review.status === 'proposal'
+          ) {
+            const prop = delReview.review.proposal;
+            if (prevPending && prevPending.operationId !== prop.operationId) {
+              recordReplacedCard(prevPending.operationId, prop.operationId);
+            }
+            if (fromModelSuggestion) {
+              actionService.markSuggestedCard(prop.operationId);
+            }
+            presentReview(delReview.review);
+            setLocalNote('Check the card — nothing is removed until confirmed.');
+            syncCardContext(
+              'review',
+              prop.operationId,
+              formatReviewCardContext(prop),
+              true,
+            );
+            return `Review card is now on screen: ${prop.heading} "${
+              prop.title
+            }" (${prop.details.join(' ')}). Card ID: ${
+              prop.operationId
+            }; revision: 1. Nothing has been removed yet. ${
+              fromModelSuggestion
+                ? SUGGESTED_CARD_NOTE
+                : 'Tell the student what will be removed and ask them to confirm. Call confirm_draft if they confirm.'
+            }`;
+          }
+          if (
+            delReview &&
+            (delReview.kind === 'note' || delReview.kind === 'local_answer')
+          ) {
+            setLocalNote(delReview.reply);
+            groundedReply.current = delReview.reply;
+            return delReview.reply;
+          }
         }
         if (
           !pending &&
@@ -2659,9 +2805,18 @@ export const VoiceConversationPanel: React.FC<VoiceConversationPanelProps> = ({
           typeof parameters.cardId === 'string' ? parameters.cardId.trim() : '';
         const pending = latestPendingReview(owner, 'voice');
         const cards = currentCards.current;
+        const frontCardId =
+          shownCardRef.current === 'batch'
+            ? cards.batch?.id
+            : shownCardRef.current === 'memory' && cards.memory?.status === 'draft'
+            ? cards.memoryActionId
+            : shownCardRef.current === 'review'
+            ? pending?.operationId
+            : null;
         const resolvedId =
           !rawId || PLACEHOLDER_CARD_ID_RE.test(rawId)
-            ? pending?.operationId ||
+            ? frontCardId ||
+              pending?.operationId ||
               (cards.memory?.status === 'draft' && cards.memoryActionId
                 ? cards.memoryActionId
                 : null) ||
@@ -2873,6 +3028,7 @@ export const VoiceConversationPanel: React.FC<VoiceConversationPanelProps> = ({
       );
       if (result.success && result.status === 'saved') {
         lastSentCardContextId.current = null;
+        voiceTurns.current = [];
         setActiveMemoryProposal(prev =>
           prev
             ? {
@@ -2961,7 +3117,10 @@ export const VoiceConversationPanel: React.FC<VoiceConversationPanelProps> = ({
           };
         }
         setActiveMultiBatch(batch);
-        if (batch.status === 'saved') lastSentCardContextId.current = null;
+        if (batch.status === 'saved') {
+          lastSentCardContextId.current = null;
+          voiceTurns.current = [];
+        }
         setLocalNote(spokenSummary);
         const refreshed = buildStudentVoiceContext(ownerRef.current);
         const how =
@@ -3709,6 +3868,7 @@ export const VoiceConversationPanel: React.FC<VoiceConversationPanelProps> = ({
         if (record)
           savedCards.current = [...savedCards.current, record].slice(-10);
         lastSentCardContextId.current = null;
+        voiceTurns.current = [];
       }
       if (
         owner !== ownerRef.current ||

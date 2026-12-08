@@ -572,8 +572,10 @@ class LafinaFloatingAssistantService : Service(), FloatingOrbView.Listener {
 
   override fun onConfigurationChanged(newConfig: Configuration) {
     super.onConfigurationChanged(newConfig)
-    // Rotation, fold or display change: never reuse the old pixels.
+    // Rotation, fold or display change: never reuse the old pixels or drag state.
+    dragActive = false
     removeTarget()
+    removeHint()
     placeOrb()
   }
 

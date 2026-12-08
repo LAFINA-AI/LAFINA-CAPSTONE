@@ -24,6 +24,10 @@ const normalizeSpoken = (text: string): string =>
 const QUALIFIER_RE =
   /\b(?:no|nope|nah|not|don't|dont|never|cancel|discard|delete|remove|wait|hold|but|except|change|changed|instead|move|rename|edit|update|adjust|fix|later|yet|maybe|stop|undo|hindi|huwag|wag|saved)\b/;
 
+/** Same qualifiers for a destructive confirmation card, where "delete" / "remove" IS the approval. */
+const DESTRUCTIVE_QUALIFIER_RE =
+  /\b(?:no|nope|nah|not|don't|dont|never|cancel|discard|wait|hold|but|except|change|changed|instead|move|rename|edit|update|adjust|fix|later|yet|maybe|stop|undo|keep|hindi|huwag|wag|saved)\b/;
+
 /** A time, a day or a duration means the card is being changed, not saved. */
 const SCHEDULE_DETAIL_RE =
   /\d|\b(?:am|pm|noon|midnight|today|tonight|tomorrow|yesterday|monday|tuesday|wednesday|thursday|friday|saturday|sunday|morning|afternoon|evening|night|week|weekend|month|o'clock|oclock|minutes?|mins?|hours?|hrs?)\b/;
@@ -60,8 +64,8 @@ const TRAIL_RE =
   /\s*\b(?:please|lafina|now|for me|thanks|thank you|already|na|po|right away|then|too|as well|(?:to|on|in|into) (?:my|the) (?:calendar|planner|schedule|list|to do list|todo list|to do|todo|to dos|todos|notes|reminders|tasks|alarms|clock))$/;
 
 const NOUN =
-  '(?:card|draft|meeting|event|task|reminder|note|block|time block|schedule|entry|change|changes|item|items|alarm|to do|todo|class|one|new one|updated one)';
-const OBJECT = `(?:it|that|this|them|those|these|everything|all|both|both of them|both (?:tasks|reminders|items)|it all|all of it|all of them|this one|that one|(?:the|my) ${NOUN})`;
+  '(?:card|draft|meeting|event|task|tasks|reminder|reminders|note|notes|block|time block|schedule|entry|change|changes|item|items|alarm|alarms|to do|todo|class|one|new one|updated one|overdue items|overdue tasks|overdue reminders)';
+const OBJECT = `(?:it|that|this|them|those|these|everything|all|both|both of them|both (?:tasks|reminders|items)|it all|all of it|all of them|them all|this one|that one|(?:the|my|all(?: of)?(?: the| my)?) ${NOUN})`;
 
 /** The whole remaining utterance is a save command. */
 const SAVE_COMMAND_RE = new RegExp(
@@ -69,8 +73,8 @@ const SAVE_COMMAND_RE = new RegExp(
     // Speech-to-text often writes "save it" as "safe it".
     `|safe ${OBJECT}` +
     `|(?:i )?add (?:mo|na|mo na|na lang)(?: ${OBJECT})?` +
-    `|do (?:it|that|this|that one|this one)` +
-    `|confirm(?: ${OBJECT})?` +
+    `|do (?:it|that|this|them|those|that one|this one)` +
+    `|confirm(?: ${OBJECT}| all)?` +
     `|book(?: ${OBJECT})?` +
     `|finali[sz]e(?: ${OBJECT})?` +
     `|lock(?: ${OBJECT})?(?: in)?` +
@@ -79,6 +83,11 @@ const SAVE_COMMAND_RE = new RegExp(
     `|(?:add|schedule|create|set|put|submit) ${OBJECT}(?: in| up)?` +
     `|go ahead(?: with ${OBJECT})?` +
     '|go for it|do it|proceed|go na)$',
+);
+
+/** Confirmation words specifically for a destructive review card ("yes, remove all of them"). */
+const DESTRUCTIVE_CONFIRM_RE = new RegExp(
+  `^(?:delete|remove|clear|erase|wipe|get rid of|burahin|alisin|tanggalin)(?: (?:na|mo|mo na|na lang))?(?: ${OBJECT})?$`,
 );
 
 /** Peels polite framing off both ends until only the core words remain. */
@@ -116,21 +125,25 @@ const clauseAsksToSave = (a: string): boolean => {
   if (/\b(?:cannot|can't|couldn't|do not|don't|no longer)\b/i.test(a))
     return false;
   return (
-    /\b(?:would|do)\s+you\s+(?:like|want)\s+(?:me\s+)?to\s+(?:save|add|schedule|book|confirm|lock|create|set|put|keep|go\s+ahead)/i.test(
+    /\b(?:would|do)\s+you\s+(?:like|want)\s+(?:me\s+)?to\s+(?:save|add|schedule|book|confirm|lock|create|set|put|keep|go\s+ahead|delete|remove|clear|complete|mark|move|reschedule|update|change|turn\s+(?:on|off))/i.test(
       a,
     ) ||
-    /\b(?:want|like)\s+me\s+to\s+(?:save|add|schedule|book|confirm|lock|create|set|put|keep|go\s+ahead)/i.test(
+    /\b(?:want|like)\s+me\s+to\s+(?:save|add|schedule|book|confirm|lock|create|set|put|keep|go\s+ahead|delete|remove|clear|complete|mark|move|reschedule|update|change|turn\s+(?:on|off))/i.test(
       a,
     ) ||
-    /\b(?:ok(?:ay)?|good|fine|alright)\s+to\s+(?:save|add|book|lock|schedule)/i.test(
+    /\b(?:ok(?:ay)?|good|fine|alright)\s+to\s+(?:save|add|book|lock|schedule|delete|remove|clear|complete|move|reschedule|update|change)/i.test(
       a,
     ) ||
-    /\b(?:shall|should|can|may)\s+i\s+(?:save|add|schedule|book|confirm|lock|create|set|put|go\s+ahead)/i.test(
+    /\b(?:shall|should|can|may)\s+i\s+(?:save|add|schedule|book|confirm|lock|create|set|put|go\s+ahead|delete|remove|clear|complete|mark|move|reschedule|update|change|turn\s+(?:on|off))/i.test(
       a,
     ) ||
-    /\bready\s+(?:for\s+me\s+)?to\s+(?:save|confirm|book|lock)/i.test(a) ||
-    /\b(?:confirm|save)\b[^.!?]*(?:card|draft|it|that|this)/i.test(a) ||
-    /\b(?:card|draft)\b[^.!?]*(?:confirm|save)/i.test(a) ||
+    /\bready\s+(?:for\s+me\s+)?to\s+(?:save|confirm|book|lock|delete|remove|clear|update|move)/i.test(
+      a,
+    ) ||
+    /\b(?:confirm|save|delete|remove)\b[^.!?]*(?:card|draft|it|that|this|them|all)/i.test(
+      a,
+    ) ||
+    /\b(?:card|draft)\b[^.!?]*(?:confirm|save|delete|remove)/i.test(a) ||
     /\b(?:does|do)\s+(?:that|this|it|everything|the\s+\w+)\s+(?:look|sound)\s+(?:good|right|correct|okay|ok)/i.test(
       a,
     ) ||
@@ -162,6 +175,8 @@ export interface ApprovalContext {
    * the thing LAFINA just presented, so a bare "yes" answers it.
    */
   cardJustShown?: boolean;
+  /** True when the open card performs a deletion / removal. */
+  destructive?: boolean;
 }
 
 /**
@@ -177,10 +192,17 @@ export const hasDraftApproval = (
   context: ApprovalContext = {},
 ): boolean => {
   const t = answerWords(text);
-  if (!t || QUALIFIER_RE.test(t) || SCHEDULE_DETAIL_RE.test(t)) return false;
+  const qualifierRe = context.destructive
+    ? DESTRUCTIVE_QUALIFIER_RE
+    : QUALIFIER_RE;
+  if (!t || qualifierRe.test(t) || SCHEDULE_DETAIL_RE.test(t)) return false;
   if (QUESTION_RE.test(t)) return false;
   const core = coreWords(t);
-  if (SAVE_COMMAND_RE.test(core)) return true;
+  if (
+    SAVE_COMMAND_RE.test(core) ||
+    (context.destructive && DESTRUCTIVE_CONFIRM_RE.test(core))
+  )
+    return true;
   if (core !== '' || !AFFIRMATIVE_RE.test(t)) return false;
   if (askedToSave(assistantText)) return true;
   return !!context.cardJustShown && !askedOtherQuestion(assistantText);
@@ -192,12 +214,23 @@ export const hasDraftApproval = (
  * that was open when they spoke, when the device alone could not tell what
  * the "yes" answered: the model heard the whole conversation.
  */
-export const isPlainApproval = (text: string): boolean => {
+export const isPlainApproval = (
+  text: string,
+  options: {destructive?: boolean} | number = {},
+): boolean => {
+  const opts = typeof options === 'object' && options ? options : {};
   const t = answerWords(text);
-  if (!t || QUALIFIER_RE.test(t) || SCHEDULE_DETAIL_RE.test(t)) return false;
+  const qualifierRe = opts.destructive
+    ? DESTRUCTIVE_QUALIFIER_RE
+    : QUALIFIER_RE;
+  if (!t || qualifierRe.test(t) || SCHEDULE_DETAIL_RE.test(t)) return false;
   if (QUESTION_RE.test(t)) return false;
   const core = coreWords(t);
-  return SAVE_COMMAND_RE.test(core) || (core === '' && AFFIRMATIVE_RE.test(t));
+  return (
+    SAVE_COMMAND_RE.test(core) ||
+    (Boolean(opts.destructive) && DESTRUCTIVE_CONFIRM_RE.test(core)) ||
+    (core === '' && AFFIRMATIVE_RE.test(t))
+  );
 };
 
 /**
@@ -214,8 +247,11 @@ export const splitTrailingSave = (text: string): string | null => {
   return rest ? rest : null;
 };
 
-/** The student is discarding the open draft ("cancel that", "never mind"). */
-export const isDraftCancel = (text: string): boolean => {
+/** The student is discarding the open draft ("cancel that", "never mind", "don't delete them"). */
+export const isDraftCancel = (
+  text: string,
+  options: {destructive?: boolean} = {},
+): boolean => {
   let t = normalizeSpoken(text);
   for (let i = 0; i < 4; i += 1) {
     const next = t
@@ -232,9 +268,16 @@ export const isDraftCancel = (text: string): boolean => {
     t = next;
   }
   return (
-    /^(?:cancel|discard|scrap|drop|skip|forget|don't save|dont save|do not save|don't add|dont add|do not add)(?: (?:it|that|this|that one|this one|it all|all|the (?:card|draft|meeting|event|task|reminder|note|block|one)))?(?: (?:do not create it|don't create it|dont create it))?$/.test(
+    /^(?:cancel|discard|scrap|drop|skip|forget|don't save|dont save|do not save|don't add|dont add|do not add|don't delete|dont delete|do not delete|don't remove|dont remove|do not remove|don't clear|dont clear|do not clear)(?: (?:it|that|this|them|those|these|that one|this one|it all|all|them all|all of them|the (?:card|draft|meeting|event|task|reminder|note|block|one)))?(?: (?:do not create it|don't create it|dont create it))?$/.test(
       t,
-    ) || /^(?:never ?mind|forget (?:about )?it|no thanks|no thank you)$/.test(t)
+    ) ||
+    (Boolean(options.destructive) &&
+      /^keep (?:it|them|that|those|these|all|everything|them all|all of them)$/.test(
+        t,
+      )) ||
+    /^(?:never ?mind|forget (?:about )?(?:it|that|them)|no thanks|no thank you)$/.test(
+      t,
+    )
   );
 };
 

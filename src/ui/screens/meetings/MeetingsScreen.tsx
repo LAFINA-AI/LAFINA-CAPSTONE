@@ -1,5 +1,6 @@
 import React, {useCallback, useEffect, useMemo, useState} from 'react';
 import {
+  ActivityIndicator,
   Alert,
   FlatList,
   Platform,
@@ -50,6 +51,7 @@ export const MeetingsScreen: React.FC<MeetingsScreenProps> = ({
     deleteMeeting,
     available,
     importAudio,
+    cancelProcessing,
   } = useMeetings();
   const insets = useSafeAreaInsets();
   const statusBarHeight =
@@ -120,7 +122,13 @@ export const MeetingsScreen: React.FC<MeetingsScreenProps> = ({
       </Text>
     </ToolSheet>
   );
+  const importDisabled = Boolean(processing || recorder);
+  const importingPending = Boolean(
+    processing && !meetings.some(meeting => meeting.id === processing.meetingId),
+  );
+
   const handleImportAudio = useCallback(() => {
+    if (importDisabled) return;
     void importAudio().catch((err: unknown) => {
       Alert.alert(
         'Import Failed',
@@ -129,7 +137,7 @@ export const MeetingsScreen: React.FC<MeetingsScreenProps> = ({
           : 'Could not import that audio file.',
       );
     });
-  }, [importAudio]);
+  }, [importAudio, importDisabled]);
 
   const privacyAction = {
     key: 'privacy',
@@ -203,27 +211,79 @@ export const MeetingsScreen: React.FC<MeetingsScreenProps> = ({
         contentContainerStyle={styles.listContent}
         keyboardShouldPersistTaps="handled"
         ListHeaderComponent={
-          available ? (
-            <RecorderCard />
-          ) : (
-            <View
-              style={[
-                meetingStyles.card,
-                themed.card,
-                isModern && modernShadows.card,
-                isModern && {
-                  borderRadius: ModernLayout.borderRadiusCard,
-                  borderColor: modernPalette.border,
-                },
-              ]}
-            >
-              <Text style={[meetingStyles.body, themed.textSecondary]}>
-                Recording requires the latest native Android build with meeting
-                recorder support. Reinstall the app with 'npm run android'.
-                Previous transcripts still appear below.
-              </Text>
-            </View>
-          )
+          <View>
+            {importingPending && processing ? (
+              <View
+                style={[
+                  meetingStyles.card,
+                  themed.card,
+                  isModern && modernShadows.card,
+                  isModern && {
+                    borderRadius: ModernLayout.borderRadiusCard,
+                    borderColor: modernPalette.border,
+                  },
+                ]}
+                testID="meeting-import-progress-card"
+              >
+                <View style={styles.importProgressRow}>
+                  <ActivityIndicator
+                    size="small"
+                    color={isModern ? modernPalette.accent : colors.primary}
+                  />
+                  <Text
+                    style={[
+                      meetingStyles.body,
+                      themed.textPrimary,
+                      styles.importProgressText,
+                    ]}
+                  >
+                    {processing.message || 'Importing and preparing audio file…'}
+                  </Text>
+                </View>
+                <TouchableOpacity
+                  style={[
+                    meetingStyles.secondaryButton,
+                    themed.secondaryButton,
+                    isModern && {
+                      borderRadius: ModernLayout.borderRadiusPill,
+                      borderColor: modernPalette.border,
+                    },
+                  ]}
+                  onPress={cancelProcessing}
+                  accessibilityRole="button"
+                  accessibilityLabel="Cancel audio import"
+                  testID="meeting-import-cancel-btn"
+                >
+                  <Text
+                    style={[meetingStyles.secondaryLabel, themed.textPrimary]}
+                  >
+                    Cancel import
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            ) : null}
+            {available ? (
+              <RecorderCard />
+            ) : (
+              <View
+                style={[
+                  meetingStyles.card,
+                  themed.card,
+                  isModern && modernShadows.card,
+                  isModern && {
+                    borderRadius: ModernLayout.borderRadiusCard,
+                    borderColor: modernPalette.border,
+                  },
+                ]}
+              >
+                <Text style={[meetingStyles.body, themed.textSecondary]}>
+                  Recording requires the latest native Android build with meeting
+                  recorder support. Reinstall the app with 'npm run android'.
+                  Previous transcripts still appear below.
+                </Text>
+              </View>
+            )}
+          </View>
         }
         ListEmptyComponent={
           <View style={styles.empty}>
@@ -249,12 +309,14 @@ export const MeetingsScreen: React.FC<MeetingsScreenProps> = ({
                 meetingStyles.secondaryButton,
                 styles.emptyImportBtn,
                 themed.secondaryButton,
+                importDisabled && styles.disabledBtn,
                 isModern && {
                   borderRadius: ModernLayout.borderRadiusPill,
                   borderColor: modernPalette.border,
                 },
               ]}
               onPress={handleImportAudio}
+              disabled={importDisabled}
               accessibilityRole="button"
               accessibilityLabel="Import audio recording from phone"
               testID="meeting-empty-import-btn"
@@ -360,6 +422,18 @@ const styles = StyleSheet.create({
     paddingVertical: Spacing.sm,
     borderRadius: Layout.borderRadiusButton,
     borderWidth: 1,
+  },
+  disabledBtn: {
+    opacity: 0.45,
+  },
+  importProgressRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.sm,
+    marginBottom: Spacing.sm,
+  },
+  importProgressText: {
+    flex: 1,
   },
   row: {
     flexDirection: 'row',

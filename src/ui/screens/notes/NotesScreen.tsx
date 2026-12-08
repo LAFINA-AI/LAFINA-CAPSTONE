@@ -111,6 +111,18 @@ export const NotesScreen = React.memo(function NotesScreenView({
   todoReloadRef.current = todo.loadTodos;
   const {setHighlightedTaskId, openEditTodo} = todo;
   const handledRequest = useRef<string | null>(null);
+  const [pendingAlarmRequest, setPendingAlarmRequest] = useState<{
+    ownerId: string;
+    requestId: string;
+    alarmId: string;
+    openEditor?: boolean;
+  } | null>(null);
+  useEffect(() => {
+    setPendingAlarmRequest(null);
+  }, [userId]);
+  const handleAlarmRequestHandled = useCallback((requestId: string) => {
+    setPendingAlarmRequest(prev => (prev?.requestId === requestId ? null : prev));
+  }, []);
   useEffect(() => {
     if (!openRequest || handledRequest.current === openRequest.requestId)
       return;
@@ -123,8 +135,19 @@ export const NotesScreen = React.memo(function NotesScreenView({
       data.setSearchActive(false);
       data.setSearchQuery('');
       setActiveSubTab('alarms');
+      if (openRequest.entityId && openRequest.ownerId === userId) {
+        setPendingAlarmRequest({
+          ownerId: openRequest.ownerId,
+          requestId: openRequest.requestId,
+          alarmId: openRequest.entityId,
+          openEditor: openRequest.openEditor,
+        });
+      } else {
+        setPendingAlarmRequest(null);
+      }
       return;
     }
+    setPendingAlarmRequest(null);
     if (openRequest.notesTab === 'todo' || openRequest.entityKind === 'task') {
       setActiveSubTab('todo');
       if (!openRequest.entityId) return;
@@ -628,6 +651,10 @@ export const NotesScreen = React.memo(function NotesScreenView({
           isGridView={data.isGridView}
           createTrigger={alarmCreateTick}
           skillsPresentation={Boolean(onBackToSkills)}
+          openAlarmRequest={
+            pendingAlarmRequest?.ownerId === userId ? pendingAlarmRequest : null
+          }
+          onAlarmRequestHandled={handleAlarmRequestHandled}
         />
       ) : activeSubTab === 'todo' ? (
         <TodoListView

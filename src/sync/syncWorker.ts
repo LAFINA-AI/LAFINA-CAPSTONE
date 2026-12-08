@@ -2448,7 +2448,8 @@ export const syncWorker = {
       if (sessionChanged) {
         if (
           !localUserId ||
-          userStore.getActiveSessionToken().userId !== localUserId
+          userStore.getActiveSessionToken().userId !== localUserId ||
+          presentationModeStore.isActive(localUserId)
         ) {
           syncState.deactivate('Local only', null);
         }

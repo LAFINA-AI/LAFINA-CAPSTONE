@@ -49,7 +49,9 @@ export type AlarmOperation =
       label: string;
     }
   | {op: 'toggle_alarm'; target: AlarmRef; enabled: boolean}
-  | {op: 'delete_alarm'; target: AlarmRef};
+  | {op: 'delete_alarm'; target: AlarmRef}
+  | {op: 'toggle_many_alarms'; targets: AlarmRef[]; enabled: boolean}
+  | {op: 'delete_many_alarms'; targets: AlarmRef[]};
 
 export type AlarmIntentKind =
   | 'create_alarm'
@@ -76,6 +78,7 @@ export interface AlarmRequest {
   /** RRULE body without the "RRULE:" prefix, or null. */
   recurrenceRule: string | null;
   alarmEnabled: boolean | null;
+  bulkScope?: 'all_alarms' | null;
 }
 
 export interface AlarmDraft {
@@ -433,6 +436,34 @@ const buildToggle = (
   now: Date,
 ): AlarmBuild => {
   const enabled = req.alarmEnabled === true;
+  if (req.bulkScope === 'all_alarms') {
+    const all = alarmsStore.list(userId);
+    if (all.length === 0)
+      return clarify('You don’t have any alarms yet. Nothing was changed.');
+    const targets = all.filter(a => a.enabled !== enabled);
+    if (targets.length === 0)
+      return clarify(
+        `All of your alarms are already ${
+          enabled ? 'on' : 'off'
+        }. Nothing was changed.`,
+      );
+    const shown = targets.slice(0, 50);
+    return {
+      draft: {
+        heading: `${enabled ? 'Turn on' : 'Turn off'} ${shown.length}`,
+        title: shown.length === 1 ? 'alarm' : 'alarms',
+        details: shown.map(a => `• ${describeAlarm(a)}`),
+        assumptions: [],
+        warnings: [],
+        destructive: false,
+        operation: {
+          op: 'toggle_many_alarms',
+          targets: shown.map(refOf),
+          enabled,
+        },
+      },
+    };
+  }
   const found = resolveAlarm(
     userId,
     req,
@@ -474,6 +505,26 @@ const buildToggle = (
 };
 
 const buildDelete = (userId: string, req: AlarmRequest): AlarmBuild => {
+  if (req.bulkScope === 'all_alarms') {
+    const all = alarmsStore.list(userId);
+    if (all.length === 0)
+      return clarify('You have no alarms to remove. Nothing was changed.');
+    const shown = all.slice(0, 50);
+    return {
+      draft: {
+        heading: `Delete ${shown.length}`,
+        title: shown.length === 1 ? 'alarm' : 'alarms',
+        details: shown.map(a => `• ${describeAlarm(a)}`),
+        assumptions: [],
+        warnings: [],
+        destructive: true,
+        operation: {
+          op: 'delete_many_alarms',
+          targets: shown.map(refOf),
+        },
+      },
+    };
+  }
   const found = resolveAlarm(userId, req, 'delete my 6 AM alarm');
   if (!('alarm' in found)) return found;
   const alarm = found.alarm;
@@ -547,6 +598,44 @@ export const applyAlarmOperation = (
       status: 'ok',
       entityId: alarm.id,
       reply: `Alarm set for ${describeAlarm(alarm)}.`,
+    };
+  }
+  if (op.op === 'toggle_many_alarms') {
+    let count = 0;
+    for (const target of op.targets) {
+      const current = alarmsStore.get(target.id, ownerId, tx);
+      if (!current || current.generation !== target.generation)
+        return {status: 'stale'};
+      const changed = alarmsStore.setEnabled(
+        current.id,
+        ownerId,
+        op.enabled,
+        tx,
+      );
+      if (!changed) return {status: 'stale'};
+      count += 1;
+    }
+    return {
+      status: 'ok',
+      entityId: op.targets[0]?.id ?? '',
+      reply: `Turned ${op.enabled ? 'on' : 'off'} ${count} alarm${
+        count === 1 ? '' : 's'
+      }.`,
+    };
+  }
+  if (op.op === 'delete_many_alarms') {
+    let count = 0;
+    for (const target of op.targets) {
+      const current = alarmsStore.get(target.id, ownerId, tx);
+      if (!current || current.generation !== target.generation)
+        return {status: 'stale'};
+      if (!alarmsStore.remove(current.id, ownerId, tx)) return {status: 'stale'};
+      count += 1;
+    }
+    return {
+      status: 'ok',
+      entityId: op.targets[0]?.id ?? '',
+      reply: `Deleted ${count} alarm${count === 1 ? '' : 's'}.`,
     };
   }
   const current = alarmsStore.get(op.target.id, ownerId, tx);

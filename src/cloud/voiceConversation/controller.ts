@@ -443,6 +443,8 @@ export class VoiceConversationController {
   private turnCounter = 0;
   private speechPaused = false;
   private desiredMuted = false;
+  /** Last native mic mute state confirmed by transport.start(startMuted) or setMuted()=true. */
+  private confirmedNativeMuted = false;
   /** True when mute changed while native transport was opening or unparked. */
   private muteDirty = false;
   private activeToolsForTurn = 0;
@@ -463,13 +465,19 @@ export class VoiceConversationController {
     live: LiveSession,
     resolveMuted: () => boolean,
   ): Promise<boolean> {
-    const operation = this.muteQueue.then(() =>
-      this.live === live
-        ? this.deps.transport
-            .setMuted(live.key, resolveMuted())
-            .catch(() => false)
-        : false,
-    );
+    const operation = this.muteQueue.then(() => {
+      if (this.live !== live) return false;
+      const nextMuted = resolveMuted();
+      return this.deps.transport
+        .setMuted(live.key, nextMuted)
+        .then(ok => {
+          if (ok && this.live === live) {
+            this.confirmedNativeMuted = nextMuted;
+          }
+          return ok;
+        })
+        .catch(() => false);
+    });
     this.muteQueue = operation.catch(() => false);
     return operation;
   }
@@ -708,6 +716,7 @@ export class VoiceConversationController {
     this.waitingForStudent = false;
     this.studentSpokeSinceAnswer = false;
     this.desiredMuted = false;
+    this.confirmedNativeMuted = false;
     this.activeToolsForTurn = 0;
     this.endingAfterReplyTail = false;
     this.transportOpening = false;
@@ -1185,7 +1194,12 @@ export class VoiceConversationController {
     });
     const openedMuted =
       !soft && Boolean(this.desiredMuted || (reconnecting && this.snapshot.muted));
-    this.muteDirty = false;
+    if (!soft) {
+      // Fresh transport.start() carries startMuted=openedMuted; soft reconnects
+      // keep any prior muteDirty flag across retries so an earlier mute toggle
+      // during a failed reconnect attempt is never dropped.
+      this.muteDirty = false;
+    }
     let timedOut = false;
     this.transportOpening = true;
     this.segmentConnected = false;
@@ -1319,10 +1333,17 @@ export class VoiceConversationController {
     // Reconcile native mute if the user toggled Mute (or speech paused) while
     // transport.start()/reconnect() was in flight, so native capture can never
     // stream while the UI displays "Muted".
+    if (!soft) {
+      this.confirmedNativeMuted = openedMuted;
+    }
+    const priorNativeMuted = this.confirmedNativeMuted;
     const targetNativeMuted = this.speechPaused || this.desiredMuted;
     if (this.muteDirty || (!soft && targetNativeMuted !== openedMuted)) {
       this.muteDirty = false;
       const syncGen = gen;
+      const attemptedMuted = this.desiredMuted;
+      const attemptedSpeechPaused = this.speechPaused;
+      const attemptedEffectiveMuted = attemptedSpeechPaused || attemptedMuted;
       void this.queueMute(
         live,
         () => this.speechPaused || this.desiredMuted,
@@ -1336,8 +1357,23 @@ export class VoiceConversationController {
             level: effectiveMuted ? 0 : this.snapshot.level,
           });
         } else {
+          if (
+            attemptedSpeechPaused &&
+            this.speechPaused === attemptedSpeechPaused
+          ) {
+            this.speechPaused = false;
+          }
+          if (
+            this.desiredMuted === attemptedMuted &&
+            attemptedMuted !== priorNativeMuted
+          ) {
+            this.desiredMuted = priorNativeMuted;
+          }
+          const rolledBackEffective = this.speechPaused || this.desiredMuted;
           this.update({
-            notice: effectiveMuted
+            muted: this.desiredMuted,
+            micCapturing: !rolledBackEffective,
+            notice: attemptedEffectiveMuted
               ? 'The microphone could not be muted. End the call to stop capture.'
               : 'The microphone could not turn back on. End the conversation and start again.',
           });
@@ -1900,9 +1936,10 @@ export class VoiceConversationController {
           .catch(() => false);
         if (gen !== this.generation) return;
         if (ok) {
+          this.confirmedNativeMuted = muted;
           if (this.desiredMuted === muted) this.update({muted, level: 0});
         } else if (this.desiredMuted === muted) {
-          this.desiredMuted = this.snapshot.muted;
+          this.desiredMuted = this.confirmedNativeMuted;
           this.update({
             notice: muted
               ? 'The microphone could not be muted. End the call to stop capture.'
@@ -1947,8 +1984,13 @@ export class VoiceConversationController {
     const live = this.live;
     if (!live) return false;
     if (this.speechPaused === paused) return this.muteQueue;
-    const gen = this.generation;
     this.speechPaused = paused;
+    if (this.transportOpening) {
+      // Defer until transport.start()/reconnect() finishes opening the native session.
+      this.muteDirty = true;
+      return true;
+    }
+    const gen = this.generation;
     const ok = await this.queueMute(
       live,
       () => this.speechPaused || this.desiredMuted,
@@ -2848,6 +2890,7 @@ export class VoiceConversationController {
   private teardown() {
     this.speechPaused = false;
     this.desiredMuted = false;
+    this.confirmedNativeMuted = false;
     this.muteDirty = false;
     this.activeToolsForTurn = 0;
     this.endAfter = null;

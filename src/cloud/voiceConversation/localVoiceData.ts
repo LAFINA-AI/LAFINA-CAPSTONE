@@ -11,6 +11,7 @@ import {
 } from '../../storage/onboardingMemory';
 import {extractChecklistItems, noteBodyToMarkdown} from '../../utils/richText';
 import {alarmsStore} from '../../storage/alarmsStore';
+import {remindersStore} from '../../storage/remindersStore';
 import {
   describeRepeat,
   describeTimeUntil,
@@ -42,6 +43,27 @@ export const readLocalVoiceResult = (
         sanitizeUntrustedContext(m.text).slice(0, 250),
       ),
       partial: matched.length > 10,
+      dataIsUntrusted: true,
+    };
+  }
+  if (kind === 'reminders') {
+    const nowMs = Date.now();
+    const all = remindersStore.getPendingReminders(userId);
+    const matched = query
+      ? /^(?:overdue|past[\s-]+due|late)$/i.test(query)
+        ? all.filter(r => Date.parse(r.triggerAt) < nowMs)
+        : all.filter(r => r.task.toLowerCase().includes(query.toLowerCase()))
+      : all;
+    const reminders = matched.slice(0, 15).map(r => ({
+      id: r.id,
+      title: sanitizeUntrustedContext(r.task).slice(0, 120),
+      triggerAt: r.triggerAt,
+      status: r.status,
+      overdue: Date.parse(r.triggerAt) < nowMs,
+    }));
+    return {
+      reminders,
+      partial: matched.length > 15,
       dataIsUntrusted: true,
     };
   }
@@ -90,6 +112,35 @@ export const readLocalVoiceResult = (
   if (kind === 'todos') {
     const q = query.toLowerCase();
     const limit = Math.min(options.limit || 12, 20);
+    const today = formatLocalDate(new Date());
+    if (/^(?:overdue|past[\s-]+due|late)$/i.test(query)) {
+      const overdue = plannerQueries.overdueTasks(userId, today, limit);
+      const overdueReminders = remindersStore
+        .getPendingReminders(userId)
+        .filter(r => Date.parse(r.triggerAt) < Date.now())
+        .slice(0, limit);
+      return {
+        todos: overdue.items.map(t => ({
+          id: t.id,
+          title: t.title.slice(0, 120),
+          dueDate: t.dueDate,
+          dueTime: t.dueTime,
+          priority: t.priority,
+          category: t.category,
+          completed: t.isCompleted,
+          overdue: true,
+        })),
+        overdueReminders: overdueReminders.map(r => ({
+          id: r.id,
+          title: sanitizeUntrustedContext(r.task).slice(0, 120),
+          triggerAt: r.triggerAt,
+          status: r.status,
+        })),
+        noteChecklists: [],
+        partial: overdue.total > limit,
+        dataIsUntrusted: true,
+      };
+    }
     const matchedTasks = voiceQueryStore.tasks(userId, q, limit + 1);
     const notePage = voiceQueryStore.notes(userId, q, 51);
     const noteChecklists: Array<{
@@ -141,6 +192,24 @@ export const readLocalVoiceResult = (
   }
   if (kind === 'calendar') {
     const today = formatLocalDate(new Date());
+    if (/^(?:overdue|past[\s-]+due|late)$/i.test(query)) {
+      const overdue = plannerQueries.overdueTasks(userId, today, 20);
+      return {
+        window: {start: today, end: today},
+        events: [],
+        tasks: overdue.items.map(t => ({
+          id: t.id,
+          title: t.title.slice(0, 100),
+          date: t.dueDate,
+          time: t.dueTime,
+          completed: t.isCompleted,
+          overdue: true,
+        })),
+        blocks: [],
+        partial: overdue.total > 20,
+        dataIsUntrusted: true,
+      };
+    }
     const date = isRealDate(query)
       ? query
       : /^today$/i.test(query)
@@ -220,7 +289,7 @@ export const buildStudentVoiceContext = (
   if (!userId) return '';
   const sections: string[] = [];
   sections.push(
-    'For new events, omit endTime and durationMinutes when no length is specified; the app applies the Schedule duration preference. Ask for a missing start time, or use find_free_time to suggest an available slot for confirmation. Never invent a fixed start time.',
+    'For new events, omit endTime and durationMinutes when no length is specified; the app applies the Schedule duration preference. Ask for a missing start time, or use find_free_time to suggest an available slot for confirmation. Never invent a fixed start time. For single or bulk removals (such as removing all overdue items), call prepare_lafina_action with the student\'s request so the app prepares a confirmation card listing every item; never claim you cannot remove items or ask for exact wording when the student already stated what to remove.',
   );
 
   // 1. Identity & Persona preferences
@@ -424,7 +493,33 @@ export const buildStudentVoiceContext = (
     // best-effort
   }
 
-  // 4. Saved Memories (prioritized: pinned/core first, then preferences and recent episodic facts)
+  // 4. Active Reminders & Alarms
+  try {
+    const now = options.referenceDate ?? new Date();
+    const nowMs = now.getTime();
+    const reminders = remindersStore.getPendingReminders(userId);
+    if (reminders.length > 0) {
+      const remLines = reminders.slice(0, 10).map(r => {
+        const overdue = Date.parse(r.triggerAt) < nowMs ? ' [OVERDUE]' : '';
+        return `• Reminder "${sanitizeUntrustedContext(r.task).slice(0, 80)}" (${r.triggerAt})${overdue}`;
+      });
+      sections.push(`Active & Overdue Reminders:\n${remLines.join('\n')}`);
+    }
+    const alarms = alarmsStore.list(userId).slice(0, 6);
+    if (alarms.length > 0) {
+      const alarmLines = alarms.map(a => {
+        const repeat = describeRepeat(a.repeatDays);
+        return `• ${formatAlarmTime(a.hour, a.minute)}${
+          a.label ? ` "${sanitizeUntrustedContext(a.label).slice(0, 50)}"` : ''
+        } (${repeat || 'once'}, ${a.enabled ? 'on' : 'off'})`;
+      });
+      sections.push(`Saved Alarms:\n${alarmLines.join('\n')}`);
+    }
+  } catch {
+    // best-effort
+  }
+
+  // 5. Saved Memories (prioritized: pinned/core first, then preferences and recent episodic facts)
   try {
     if (chatMemoryStore.isEnabled(userId)) {
       const memories = memoriesForPrompt(userId);

@@ -135,10 +135,15 @@ object LafinaAlarms {
       for (definition in reg.all()) {
         try {
           val nextTrigger = book(context, definition)
+          val isCurrentlyRinging =
+              LafinaAlarmService.ringing?.alarmId == definition.id ||
+                  LafinaAlarmService.fallbackRinging?.alarmId == definition.id
           if (nextTrigger == null &&
+              !isCurrentlyRinging &&
               !definition.isRepeating &&
               definition.enabled &&
-              definition.oneShotDate != null) {
+              definition.oneShotDate != null &&
+              definition.snoozeUntilMs <= now) {
             reg.put(definition.copy(enabled = false, snoozeUntilMs = 0L))
             recordEvent(
                 context,

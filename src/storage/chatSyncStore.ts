@@ -707,6 +707,16 @@ export const chatSyncStore = {
           (id): id is string => typeof id === 'string' && id.trim().length > 0,
         )
       : [];
+    const localReview = parseObject(localMetadata.reviewResolution);
+    const localEntityType =
+      typeof localReview?.entityType === 'string' &&
+      localReview.entityType.trim()
+        ? localReview.entityType.trim()
+        : undefined;
+    const localEntityId =
+      typeof localReview?.entityId === 'string' && localReview.entityId.trim()
+        ? localReview.entityId.trim()
+        : undefined;
     const review = payload.review_resolution as
       | Record<string, unknown>
       | null
@@ -735,6 +745,11 @@ export const chatSyncStore = {
                 : {}),
               ...(typeof review.resolved_at === 'string'
                 ? {resolvedAt: review.resolved_at}
+                : {}),
+              ...(review.status === 'confirmed' &&
+              localEntityType &&
+              localEntityId
+                ? {entityType: localEntityType, entityId: localEntityId}
                 : {}),
             },
           }

@@ -98,7 +98,12 @@ export const AddBlockModal: React.FC<AddBlockModalProps> = ({ state, timeFormat2
   };
 
   return (
-    <Modal visible={state.visible} animationType="slide" transparent>
+    <Modal
+      visible={state.visible}
+      animationType="slide"
+      transparent
+      onRequestClose={state.close}
+    >
       <View style={styles.modalOverlay}>
         <View style={[styles.modalContent, { backgroundColor: colors.cardBg, maxHeight: '90%' }]}>
           <ScrollView

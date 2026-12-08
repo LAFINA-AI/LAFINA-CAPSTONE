@@ -878,7 +878,7 @@ class ActionService {
           .map(i => i.title)
           .join(
             ', ',
-          )}. Nothing has been saved yet. Ask the student to check and confirm the card.`;
+          )}. Card ID: ${batch.id}; revision: 1. Nothing has been saved yet. Ask the student to check and confirm the card.`;
       }
 
       if (toolDef.name === 'propose_follow_up_reminder') {
@@ -932,7 +932,7 @@ class ActionService {
           reminderItem.title
         }" on ${reminderItem.date || 'today'} at ${
           reminderItem.time || 'scheduled time'
-        }. Nothing has been saved yet. Ask the student if they would like to set this reminder.`;
+        }. Card ID: ${batch.id}; revision: 1. Nothing has been saved yet. Ask the student if they would like to set this reminder.`;
       }
 
       return 'Action completed.';
