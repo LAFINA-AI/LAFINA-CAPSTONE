@@ -833,6 +833,7 @@ describe('Reminder Call: ringingReminderChange, callCommand, callDispatcher & In
     );
 
     signInStudent(userId);
+    fakeVoiceServer();
     jest.spyOn(voiceConsent, 'read').mockReturnValue(true);
 
     const screen = render(

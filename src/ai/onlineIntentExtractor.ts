@@ -182,7 +182,12 @@ export function shouldUseOnlineIntentExtraction(
     fastPath.intent === 'query_notes' ||
     DEVICE_ONLY_INTENTS.has(fastPath.intent) ||
     fastPath.intent === 'acknowledge' ||
-    fastPath.intent === 'snooze'
+    fastPath.intent === 'snooze' ||
+    (fastPath.intent === 'delete_task' &&
+      fastPath.targetEntityType === 'reminder' &&
+      /^(?:this(?:\s+reminder)?|it|that)$/i.test(
+        (fastPath.targetTitle || '').trim(),
+      ))
   ) {
     return false;
   }
