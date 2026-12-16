@@ -1,0 +1,71 @@
+Android 15 API 35, sdk_gphone64_x86_64. Native code only. Emulator audio output disabled.
+Selected lines from controls.log and alarm-only.log. A blank PID means no test process at sampling.
+The first alarm setup lost the emulator connection. Only the isolated alarm rerun is included.
+
+
+=== normalCall call ===
+12-16 02:48:19.453  5889  5889 I IdleProbe: mode=call id=normalCall target=1797389316595 exact=true fsi=true notifications=true ignoresOptimization=false bgRestricted=false
+Unable to go deep idle; stopped at INACTIVE
+  mWakefulness=Asleep
+    RTC_WAKEUP #2: Alarm{5dc9bef type 0 origWhen 1797389316595 whenElapsed 491442 com.lafina.capstone.idleprobe}
+PID before:
+PID after: 6112
+INACTIVE
+  mWakefulness=Awake
+  mCurrentFocus=Window{c3c1ee7 u0 com.lafina.capstone.idleprobe/com.lafina.capstone.ReminderCallActivity}
+    NotificationRecord(0x0e4864c0: pkg=com.lafina.capstone.idleprobe user=UserHandle{0} id=7302 tag=lafina-reminder:normalCall importance=4 key=0|com.lafina.capstone.idleprobe|7302|lafina-reminder:normalCall|10209: Notification(channel=lafina_call_01196b76 shortcut=null contentView=null vibrate=null sound=null defaults=0 flags=ONGOING_EVENT|INSISTENT|HIGH_PRIORITY
+12-16 02:48:42:994 player piid:327 new AudioAttributes:AudioAttributes: usage=USAGE_NOTIFICATION_RINGTONE content=CONTENT_TYPE_SONIFICATION flags=0x800 tags= bundle=null
+    <string name="receipts">1797389299434|registered|normalCall|local_guest_user|1&#10;1797389322060|fired|normalCall|local_guest_user|1&#10;1797389322611|posted|normalCall|local_guest_user|1</string>
+
+=== mutedByAndroid call ===
+12-16 02:49:34.569  6583  6583 I IdleProbe: mode=call id=mutedByAndroid target=1797389391404 exact=true fsi=true notifications=false ignoresOptimization=false bgRestricted=false
+Unable to go deep idle; stopped at INACTIVE
+  mWakefulness=Asleep
+      showing=true
+    RTC_WAKEUP #3: Alarm{d3fe3d9 type 0 origWhen 1797389391404 whenElapsed 566251 com.lafina.capstone.idleprobe}
+PID before:
+PID after: 6739
+INACTIVE
+  mWakefulness=Asleep
+  mCurrentFocus=Window{1a3ae7d u0 NotificationShade}
+    <string name="receipts">1797389374552|registered|mutedByAndroid|local_guest_user|1&#10;1797389392293|fired|mutedByAndroid|local_guest_user|1&#10;1797389392404|posted|mutedByAndroid|local_guest_user|1</string>
+After unlocking before launching
+  mWakefulness=Awake
+  mCurrentFocus=Window{4fa6dc1 u0 com.google.android.apps.nexuslauncher/com.google.android.apps.nexuslauncher.NexusLauncherActivity}
+    <string name="receipts">1797389374552|registered|mutedByAndroid|local_guest_user|1&#10;1797389392293|fired|mutedByAndroid|local_guest_user|1&#10;1797389392404|posted|mutedByAndroid|local_guest_user|1</string>
+After launch of test activity
+12-16 02:50:16.692  6739  6739 I IdleProbe: mode=read id=probe target=1797389441637 exact=true fsi=true notifications=false ignoresOptimization=false bgRestricted=false
+12-16 02:50:16.875  6739  6739 I IdleProbe: active=[] pending=[call]
+  mWakefulness=Awake
+  mCurrentFocus=Window{4fa6dc1 u0 com.google.android.apps.nexuslauncher/com.google.android.apps.nexuslauncher.NexusLauncherActivity}
+    <string name="receipts">1797389374552|registered|mutedByAndroid|local_guest_user|1&#10;1797389392293|fired|mutedByAndroid|local_guest_user|1&#10;1797389392404|posted|mutedByAndroid|local_guest_user|1</string>
+
+=== normalNotify notify ===
+12-16 02:50:28.412  7058  7058 I IdleProbe: mode=notify id=normalNotify target=1797389445514 exact=true fsi=true notifications=true ignoresOptimization=false bgRestricted=false
+Now forced in to deep idle mode
+  mWakefulness=Asleep
+      showing=true
+    RTC_WAKEUP #1: Alarm{4b781f2 type 0 origWhen 1797389445514 whenElapsed 620361 com.lafina.capstone.idleprobe}
+PID before:
+PID after: 7195
+IDLE
+  mWakefulness=Asleep
+  mCurrentFocus=Window{1a3ae7d u0 NotificationShade}
+    NotificationRecord(0x04636224: pkg=com.lafina.capstone.idleprobe user=UserHandle{0} id=7303 tag=lafina-reminder:normalNotify importance=4 key=0|com.lafina.capstone.idleprobe|7303|lafina-reminder:normalNotify|10209: Notification(channel=lafina_notify_4c85d021 shortcut=null contentView=null vibrate=null sound=null defaults=0 flags=AUTO_CANCEL color=0x00000000
+    <string name="receipts">1797389428349|registered|normalNotify|local_guest_user|1&#10;1797389447506|fired|normalNotify|local_guest_user|1&#10;1797389447793|posted_notification|normalNotify|local_guest_user|1</string>
+
+=== alarmAlone alarm ===
+12-16 02:51:19.861  7524  7524 I IdleProbe: mode=alarm id=alarmAlone target=1797389497503 exact=true fsi=true notifications=true ignoresOptimization=false bgRestricted=false
+Unable to go deep idle; stopped at INACTIVE
+  mWakefulness=Asleep
+      showing=true
+    RTC_WAKEUP #3: Alarm{f02e54e type 0 origWhen 1797389497531 whenElapsed 672377 com.lafina.capstone.idleprobe}
+PID before:
+PID after: 7634
+INACTIVE
+  mWakefulness=Awake
+  mCurrentFocus=Window{d185994 u0 com.lafina.capstone.idleprobe/com.lafina.capstone.AlarmRingingActivity}
+    NotificationRecord(0x027e9260: pkg=com.lafina.capstone.idleprobe user=UserHandle{0} id=7402 tag=null importance=4 key=0|com.lafina.capstone.idleprobe|7402|null|10209: Notification(channel=lafina_alarm_v1 shortcut=null contentView=null vibrate=null sound=null defaults=0 flags=ONGOING_EVENT|NO_CLEAR|FOREGROUND_SERVICE|HIGH_PRIORITY color=0x00000000 category=alarm actions=1
+12-16 02:51:39:236 player piid:383 new AudioAttributes:AudioAttributes: usage=USAGE_ALARM content=CONTENT_TYPE_SONIFICATION flags=0x800 tags= bundle=null
+  * ServiceRecord{8bb9fc8 u0 com.lafina.capstone.idleprobe/com.lafina.capstone.LafinaAlarmService c:com.lafina.capstone.idleprobe}
+    isForeground=true foregroundId=7402 types=0x00000002 foregroundNoti=Notification(channel=lafina_alarm_v1 shortcut=null contentView=null vibrate=null sound=null defaults=0 flags=ONGOING_EVENT|NO_CLEAR|FOREGROUND_SERVICE|HIGH_PRIORITY color=0x00000000 category=alarm actions=1 vis=PUBLIC)

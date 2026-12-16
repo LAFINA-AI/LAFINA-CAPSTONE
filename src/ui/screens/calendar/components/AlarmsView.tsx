@@ -34,7 +34,7 @@ import {
   formatAlarmTime,
   nextAlarmTrigger,
 } from '../../../../scheduler/alarmSchedule';
-import {getAlarmHealth} from '../../../../scheduler/alarmService';
+import {getAlarmHealth, onAlarmBookingsChanged, reconcileAlarms} from '../../../../scheduler/alarmService';
 import type {AlarmHealth} from '../../../../scheduler/alarmService';
 import {
   openExactAlarmSettings,
@@ -429,6 +429,10 @@ export const AlarmsView: React.FC<AlarmsViewProps> = ({
     };
   }, [load, loadHealth, refreshTrigger]);
 
+  useEffect(() => onAlarmBookingsChanged(owner => {
+    if (owner === userId) load();
+  }), [load, userId]);
+
   const next = useMemo(() => {
     const now = new Date();
     let best: {alarm: Alarm; at: Date} | null = null;
@@ -441,6 +445,25 @@ export const AlarmsView: React.FC<AlarmsViewProps> = ({
     return best;
   }, [alarms]);
   const issues = alarmHealthIssues(health);
+  for (const alarm of alarms) {
+    if (!alarm.enabled) continue;
+    const name = alarm.label || `${alarm.hour}:${String(alarm.minute).padStart(2, '0')}`;
+    if (alarm.lastOutcome === 'booking_failed') {
+      issues.push({
+        key: alarm.id,
+        text: `Android couldn’t confirm the alarm for ${name}. It may not ring.`,
+        action: 'Retry',
+        onPress: () => void reconcileAlarms(userId).then(load),
+      });
+    } else if (alarm.lastOutcome === 'booked_inexact' && health?.canScheduleExactAlarms) {
+      issues.push({
+        key: alarm.id,
+        text: `Android scheduled ${name} without exact timing. It may ring late.`,
+        action: 'Retry',
+        onPress: () => void reconcileAlarms(userId).then(load),
+      });
+    }
+  }
 
   const triggerArrivalHighlight = useCallback((alarmId: string) => {
     if (highlightTimerRef.current) {
@@ -574,7 +597,7 @@ export const AlarmsView: React.FC<AlarmsViewProps> = ({
     const isToday = dayDate.getTime() === todayStart.getTime();
     const dayBit = bitForDate(dayDate);
     const hasAlarm = alarms.some(alarm => {
-      if (!alarm.enabled) return false;
+      if (!alarm.enabled || alarm.lastOutcome === 'booking_failed') return false;
       if (alarm.repeatDays > 0) return (alarm.repeatDays & dayBit) !== 0;
       const upcoming = nextAlarmTrigger(alarm);
       if (!upcoming) return false;

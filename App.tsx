@@ -650,7 +650,7 @@ function AppContent({
       }
       if (cancelled) return;
       await rescheduleUserReminders(userId, !quickChatPresence.isOpen());
-      if (!cancelled && !quickChatPresence.isOpen()) {
+      if (!cancelled && !quickChatPresence.isOpen() && AppState.currentState === 'active') {
         startReminderPoller(userId);
       }
     };
@@ -697,7 +697,9 @@ function AppContent({
           status &&
           (!status.canScheduleExactAlarms ||
             !status.canUseFullScreenIntent ||
-            !status.notificationsEnabled)
+            !status.notificationsEnabled ||
+            status.callChannel === 'blocked' ||
+            status.reminderChannel === 'blocked')
         ) {
           setPermissionModalVisible(true);
         }

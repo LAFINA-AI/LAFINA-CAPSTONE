@@ -6,7 +6,8 @@ import { useTheme } from '../../contexts/ThemeContext';
 import { useThemedStyles } from '../../theme/createThemedStyles';
 import type { ThemeColors } from '../../contexts/ThemeContext';
 import { Fonts, FontSize, Spacing } from '../../theme';
-import { readReminderHealth, recoverReminderHealth } from '../../../scheduler/reminderHealth';
+import { readReminderHealth, recoverReminderHealth, scheduleTestReminderCall } from '../../../scheduler/reminderHealth';
+import type { ReminderChannel } from '../../../scheduler/reminderAlarm';
 import type { ReminderHealthSnapshot } from '../../../scheduler/reminderHealth';
 import {
   openExactAlarmSettings,
@@ -29,6 +30,16 @@ interface ReminderHealthProps {
 
 const access = (value: boolean | undefined): string =>
   value === undefined ? 'Unavailable' : value ? 'Allowed' : 'Not allowed';
+
+const channelLabel = (value?: ReminderChannel) => {
+  switch (value) {
+    case 'blocked': return 'Blocked';
+    case 'silent': return 'Silent';
+    case 'standard': return 'Sound on, no pop-up';
+    case 'high': return 'Sound on, high priority';
+    default: return 'Unavailable';
+  }
+};
 
 /**
  * AGY-PORT 09: Android access next to this device's delivery evidence, for
@@ -118,6 +129,24 @@ export const ReminderHealth: React.FC<ReminderHealthProps> = ({ userId, visible,
   const local = shown?.local ?? null;
   const permissions = shown?.permissions ?? null;
 
+  const testCall = async () => {
+    if (busy) return;
+    const current = epoch.current;
+    setBusy(true);
+    try {
+      const scheduled = await scheduleTestReminderCall(userId);
+      if (current !== epoch.current) return;
+      setMessage(scheduled
+        ? 'Test call scheduled in 1 minute. Lock your phone now. Android settings can affect timing and sound.'
+        : 'Could not confirm the test call. Check your reminders and tap Retry reminder registration.');
+      await refresh();
+    } catch {
+      if (current === epoch.current) setMessage('Could not set the test call. Check your reminders.');
+    } finally {
+      if (mountedRef.current) setBusy(false);
+    }
+  };
+
   const button = (label: string, onPress: () => void, testID: string) => (
     <TouchableOpacity
       key={label}
@@ -146,6 +175,8 @@ export const ReminderHealth: React.FC<ReminderHealthProps> = ({ userId, visible,
       {shown || !loading ? (
         <>
           {row('Notifications', access(permissions?.notificationsEnabled), 'health-notifications')}
+          {row('Call channel', channelLabel(permissions?.callChannel), 'health-call-channel')}
+          {row('Reminder channel', channelLabel(permissions?.reminderChannel), 'health-notify-channel')}
           {row('Exact alarms', access(permissions?.canScheduleExactAlarms), 'health-exact')}
           {row(
             'Full-screen calls',
@@ -182,9 +213,12 @@ export const ReminderHealth: React.FC<ReminderHealthProps> = ({ userId, visible,
         <>
           {row(
             'Battery optimisation',
-            alarmHealth.ignoringBatteryOptimizations ? 'Not restricted' : 'Restricted',
+            alarmHealth.ignoringBatteryOptimizations ? 'Exempt' : 'Optimised',
             'health-battery',
           )}
+          {row('Background activity', alarmHealth.backgroundRestricted == null
+            ? 'Unavailable' : alarmHealth.backgroundRestricted ? 'Restricted' : 'No Android restriction reported',
+            'health-background')}
           {needsBatteryGuidance(alarmHealth) && (
             <View
               accessibilityRole="alert"
@@ -214,11 +248,15 @@ export const ReminderHealth: React.FC<ReminderHealthProps> = ({ userId, visible,
             void ringTestAlarm(60).then(at =>
               setMessage(
                 at
-                  ? 'A test alarm rings in about 1 minute. Lock the phone and put it on silent to check it.'
+                  ? 'Test alarm scheduled in 1 minute. Check the alarm volume and lock your phone now.'
                   : 'The test alarm could not be set.',
               ),
             );
           }, 'health-test-alarm')}
+          <Text style={[styles.note, themed.muted]}>
+            The call test saves a reminder with your usual sync settings. Run each test separately.
+          </Text>
+          {button('Test reminder call in 1 minute', () => void testCall(), 'health-test-call')}
         </>
       ) : (
         <Text style={themed.muted}>
@@ -246,7 +284,7 @@ export const ReminderHealth: React.FC<ReminderHealthProps> = ({ userId, visible,
           <Text style={[styles.section, themed.text]}>Recent delivery records</Text>
           {local.recent.map((item, index) => (
             <Text key={`${item.at}-${index}`} style={[styles.recent, themed.muted]}>
-              {`${item.at.replace('T', ' ').slice(0, 16)}  ${item.label}`}
+              {`${new Date(item.at).toLocaleString()}  ${item.label}`}
             </Text>
           ))}
         </>

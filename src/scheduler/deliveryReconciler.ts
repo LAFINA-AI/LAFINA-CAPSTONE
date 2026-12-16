@@ -35,6 +35,8 @@ export interface DeliveryReconcileSummary {
   aborted?: boolean;
   /** Set when the pass stopped early (for example, storage unavailable). */
   error?: string;
+  /** A writer changed the desired schedule while a bridge call was pending. */
+  changedDuringPass?: boolean;
 }
 
 const emptySummary = (nativeAvailable: boolean): DeliveryReconcileSummary => ({
@@ -55,6 +57,7 @@ let chain: Promise<unknown> = Promise.resolve();
  * call that times out counts as failed for this pass; the next pass retries.
  */
 export const NATIVE_CALL_TIMEOUT_MS = 5000;
+export const LATE_GRACE_MS = 15 * 60_000;
 
 const boundedNative = <T>(work: Promise<T>, what: string): Promise<T> =>
   new Promise<T>((resolve, reject) => {
@@ -191,9 +194,6 @@ const reconcile = async (
   summary.receipts = await drainNativeDeliveryReceipts();
   if (isStale()) return {...summary, aborted: true};
 
-  const now = Date.now();
-  const jobs = deliveryStore.listWithTask();
-  const byId = new Map(jobs.map(job => [job.reminderId, job]));
   const covered = new Set<string>();
 
   let registrations: NativeDeliveryRegistration[] | null = null;
@@ -205,14 +205,34 @@ const reconcile = async (
       );
     } catch (error) {
       console.warn('[DeliveryReconciler] Could not list registrations:', error);
+      summary.error = 'Registration listing unavailable';
     }
   }
   if (isStale()) return {...summary, aborted: true};
 
+  // Read SQLite after the asynchronous listing. A writer may have committed
+  // a reminder or changed its generation while we waited for Android.
+  const now = Date.now();
+  const jobs = deliveryStore.listWithTask();
+  const byId = new Map(jobs.map(job => [job.reminderId, job]));
   if (registrations) {
     for (const registration of registrations) {
       if (isStale()) return {...summary, aborted: true};
       const job = byId.get(registration.reminderId);
+      if (
+        job &&
+        job.userId === owner &&
+        job.state === 'armed' &&
+        registration.ownerId === owner &&
+        registration.generation === job.generation &&
+        registration.triggerAtMs === Date.parse(job.triggerAt) &&
+        registration.triggerAtMs <= now &&
+        registration.triggerAtMs >= now - LATE_GRACE_MS
+      ) {
+        // A delayed broadcast and the foreground check must compete under
+        // the native claim lock. Never tear down a due call on resume.
+        continue;
+      }
       if (job && isDesired(job, owner, now) && matches(registration, job)) {
         covered.add(job.reminderId);
         summary.kept += 1;
@@ -224,7 +244,11 @@ const reconcile = async (
       }
       try {
         await boundedNative(
-          cancelReminderAlarm(registration.reminderId),
+          cancelReminderAlarm(
+            registration.reminderId,
+            registration.ownerId,
+            registration.generation,
+          ),
           'Cancel',
         );
         summary.cancelled += 1;
@@ -243,6 +267,9 @@ const reconcile = async (
           });
         }
       } catch (error) {
+        // Invalidate the poll cache, but reserve the immediate retry for
+        // missed bookings. A torn-down bridge can recover on the next pass.
+        summary.error = 'Registration cancellation failed';
         console.warn(
           '[DeliveryReconciler] Could not cancel registration:',
           error,
@@ -264,6 +291,16 @@ const reconcile = async (
       continue;
     }
     try {
+      const current = deliveryStore.get(job.reminderId);
+      if (
+        !current ||
+        !isDesired(current, owner, Date.now()) ||
+        current.generation !== job.generation ||
+        current.updatedAt !== job.updatedAt
+      ) {
+        summary.changedDuringPass = true;
+        continue;
+      }
       await boundedNative(
         Promise.resolve(
           scheduleReminderAlarm(job.reminderId, job.task, job.triggerAt),
@@ -271,6 +308,7 @@ const reconcile = async (
         'Registration',
       );
       summary.registered += 1;
+      covered.add(job.reminderId);
     } catch (error) {
       summary.failed += 1;
       console.warn(
@@ -284,7 +322,33 @@ const reconcile = async (
   if (isStale()) return {...summary, aborted: true};
   try {
     deliveryStore.markSuppressed(owner);
+    // Changes between registrations must not get folded into the cache as
+    // if they were part of this pass. Check both additions and retirements.
+    if (
+      owner &&
+      deliveryStore.listWithTask().some(current => {
+        const original = byId.get(current.reminderId);
+        if (current.userId !== owner && original?.userId !== owner)
+          return false;
+        if (
+          !original ||
+          current.userId !== original.userId ||
+          current.generation !== original.generation ||
+          current.state !== original.state ||
+          current.task !== original.task ||
+          current.triggerAt !== original.triggerAt
+        )
+          return true;
+        return (
+          covered.has(current.reminderId) &&
+          (current.registrationState !== 'registered' ||
+            current.registeredGeneration !== current.generation)
+        );
+      })
+    )
+      summary.changedDuringPass = true;
   } catch (error) {
+    summary.error = 'Could not verify delivery jobs';
     console.warn('[DeliveryReconciler] Could not mark suppressed jobs:', error);
   }
   return summary;
@@ -313,6 +377,10 @@ export const reconcileReminderDelivery = (
       };
     }
     try {
+      const first = await reconcile(activeUserId, isStale);
+      if (isStale() || (!first.changedDuringPass && !first.failed))
+        return first;
+      // One bounded follow-up also covers the last pass on background entry.
       return await reconcile(activeUserId, isStale);
     } catch (error) {
       // Never an unhandled rejection from lifecycle callers; work stays in
@@ -343,8 +411,17 @@ export const shouldDispatchInJs = (
     // When Android lacked exact-alarm permission, native holds only an inexact
     // alarm that can fire 10–15+ min late. Let the foreground poller claim and
     // dispatch it on time (claimForegroundRing guarantees no double ring).
-    return liveRegistrations.get(reminderId)?.exact === false;
+    const registration = liveRegistrations.get(reminderId)!;
+    return (
+      registration.exact === false ||
+      (!!getNativeDeliveryModule()?.claimForegroundDelivery &&
+        registration.triggerAtMs <= Date.now() - NATIVE_CALL_TIMEOUT_MS)
+    );
   }
+  // A successful live listing supersedes a historical receipt only when
+  // Android can atomically reject a duplicate (including an already-fired call).
+  if (liveRegistrations && getNativeDeliveryModule()?.claimForegroundDelivery)
+    return true;
   let job: DeliveryJob | null = null;
   try {
     job = deliveryStore.get(reminderId);
@@ -381,11 +458,30 @@ export const claimForegroundRing = async (
   reminderId: string,
   ownerId: string,
   generation: number | null | undefined,
+  due?: {task: string; triggerAtMs: number},
 ): Promise<boolean> => {
   if (!isNativeReminderDeliveryAvailable()) return true;
   const module = getNativeDeliveryModule();
   if (!module?.claimForegroundDelivery) return true;
   try {
+    if (module.deliverDueReminder && due && generation != null) {
+      await boundedNative(
+        module.deliverDueReminder({
+          reminderId,
+          ownerId,
+          generation,
+          ...due,
+          style: resolveReminderDeliveryStyle(
+            reminderId,
+            ownerId,
+            due.triggerAtMs,
+          ),
+        }),
+        'Native delivery recovery',
+      );
+      // Android now owns presentation, even if the screen locked during the claim.
+      return false;
+    }
     const outcome = await boundedNative(
       Promise.resolve(
         module.claimForegroundDelivery(
@@ -429,7 +525,12 @@ export const reconcileIfDeliveryChanged = async (
     return null;
   }
   const summary = await reconcileReminderDelivery(ownerId);
-  if (summary.failed === 0 && !summary.error && !summary.aborted) {
+  if (
+    summary.failed === 0 &&
+    !summary.error &&
+    !summary.aborted &&
+    !summary.changedDuringPass
+  ) {
     try {
       lastDeliveryFingerprint = {
         owner: ownerId,

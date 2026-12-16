@@ -11,6 +11,8 @@ import {
 } from '../../../../storage';
 import type {Reminder} from '../../../../storage';
 import {remindersForSource} from '../../../../storage/sourceReminders';
+import {reminderHealthStore} from '../../../../storage/reminderHealthStore';
+import {reconcileReminderDelivery} from '../../../../scheduler/deliveryReconciler';
 import {ScheduleItemForm, ScheduleItemModalState} from '../types';
 import {generateId} from '../../../../utils';
 import {
@@ -329,13 +331,16 @@ export const useScheduleItemModal = (
           });
 
           void scheduleReminderAlarm(reminderId, title, triggerAt).catch(
-            err => {
-              console.error(
-                '[Calendar] Failed to schedule reminder alarm:',
-                err,
-              );
+            async () => {
+              if (!reminderHealthStore.isActive(userId, true)) return;
+              await reconcileReminderDelivery(userId);
+              const job = deliveryStore.get(reminderId);
+              if (job?.state === 'armed' && job.registrationState === 'failed' &&
+                  reminderHealthStore.isActive(userId, true)) {
+                Alert.alert('Reminder saved', 'Android could not schedule the alert. Open Profile → Check my reminders work to retry.');
+              }
             },
-          );
+          ).catch(error => console.warn('[Calendar] Reminder recovery failed', error));
         } catch (err) {
           console.error('[Calendar] Failed to create auto-reminder:', err);
         }

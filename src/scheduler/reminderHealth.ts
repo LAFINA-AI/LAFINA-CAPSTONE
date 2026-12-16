@@ -1,8 +1,45 @@
 import {reminderHealthStore} from '../storage/reminderHealthStore';
+import {db} from '../storage/database';
+import {deliveryStore} from '../storage/deliveryStore';
+import {remindersStore} from '../storage/remindersStore';
+import {reminderDeliveryStyleStore} from '../storage/reminderDeliveryStyleStore';
+import {generateId} from '../utils';
 import type {LocalReminderHealth} from '../storage/reminderHealthStore';
 import {getReminderPermissionStatus} from './reminderAlarm';
 import type {ReminderPermissionStatus} from './reminderAlarm';
 import {reconcileReminderDelivery} from './deliveryReconciler';
+
+/** An explicit, ordinary reminder exercises the same offline queue and notification path as a real call. */
+export const scheduleTestReminderCall = async (
+  userId: string,
+): Promise<boolean> => {
+  if (!reminderHealthStore.isActive(userId, true)) return false;
+  const id = generateId('rem');
+  const at = new Date(Date.now() + 60_000).toISOString();
+  db.transactionSync(tx => {
+    remindersStore.insertReminder(
+      {
+        id,
+        userId,
+        task: 'Test reminder call',
+        description: null,
+        scheduledAt: at,
+        triggerAt: at,
+        status: 'pending',
+        preCastAudioPath: null,
+      },
+      tx,
+    );
+    reminderDeliveryStyleStore.set(id, 'call', tx, 'notify');
+  });
+  await reconcileReminderDelivery(userId);
+  const job = deliveryStore.get(id);
+  return (
+    reminderHealthStore.isActive(userId, true) &&
+    job?.registrationState === 'registered' &&
+    job.registeredGeneration === job.generation
+  );
+};
 
 /**
  * AGY-PORT 09: reminder health keeps two kinds of fact apart.
@@ -46,12 +83,16 @@ const bounded = <T>(work: Promise<T>, ms: number): Promise<T> =>
     );
   });
 
-const isPermissionStatus = (value: unknown): value is ReminderPermissionStatus => {
+const isPermissionStatus = (
+  value: unknown,
+): value is ReminderPermissionStatus => {
   if (!value || typeof value !== 'object') return false;
   const status = value as Record<string, unknown>;
-  return ['notificationsEnabled', 'canScheduleExactAlarms', 'canUseFullScreenIntent'].every(
-    key => typeof status[key] === 'boolean',
-  );
+  return [
+    'notificationsEnabled',
+    'canScheduleExactAlarms',
+    'canUseFullScreenIntent',
+  ].every(key => typeof status[key] === 'boolean');
 };
 
 export const readReminderHealth = async (
@@ -62,10 +103,16 @@ export const readReminderHealth = async (
   try {
     local = reminderHealthStore.read(userId);
   } catch (error) {
-    console.warn('[ReminderHealth] Local delivery evidence unavailable:', error);
+    console.warn(
+      '[ReminderHealth] Local delivery evidence unavailable:',
+      error,
+    );
   }
   try {
-    const value = await bounded(getReminderPermissionStatus(), PERMISSION_READ_TIMEOUT_MS);
+    const value = await bounded(
+      getReminderPermissionStatus(),
+      PERMISSION_READ_TIMEOUT_MS,
+    );
     if (isPermissionStatus(value)) permissions = value;
   } catch (error) {
     console.warn('[ReminderHealth] Android access unavailable:', error);
@@ -93,12 +140,18 @@ export const recoverReminderHealth = async (
     if (!reminderHealthStore.isActive(userId, true)) {
       return {ok: false, message: UNAVAILABLE};
     }
-    const summary = await bounded(reconcileReminderDelivery(userId), RECOVERY_TIMEOUT_MS);
+    const summary = await bounded(
+      reconcileReminderDelivery(userId),
+      RECOVERY_TIMEOUT_MS,
+    );
     if (!reminderHealthStore.isActive(userId, true)) {
       return {ok: false, message: 'Account changed. Reopen reminder health.'};
     }
     if (!summary.nativeAvailable) {
-      return {ok: false, message: 'Reminder alarms are not available in this app build.'};
+      return {
+        ok: false,
+        message: 'Reminder alarms are not available in this app build.',
+      };
     }
     if (summary.error) {
       return {
@@ -106,7 +159,8 @@ export const recoverReminderHealth = async (
         message: 'Retry could not complete. Check Android access, then retry.',
       };
     }
-    const failed = summary.failed > 0 ? ` ${summary.failed} could not be registered.` : '';
+    const failed =
+      summary.failed > 0 ? ` ${summary.failed} could not be registered.` : '';
     return {
       ok: summary.failed === 0,
       message:
@@ -121,6 +175,9 @@ export const recoverReminderHealth = async (
       };
     }
     console.warn('[ReminderHealth] Retry failed:', error);
-    return {ok: false, message: 'Retry could not complete. Check Android access, then retry.'};
+    return {
+      ok: false,
+      message: 'Retry could not complete. Check Android access, then retry.',
+    };
   }
 };

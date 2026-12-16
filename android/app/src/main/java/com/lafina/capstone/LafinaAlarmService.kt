@@ -329,6 +329,7 @@ class LafinaAlarmService : Service() {
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
     val snoozeMinutes = if (request.isTest) null else synchronized(LafinaAlarms.LOCK) { LafinaAlarms.registry(this).get(request.alarmId)?.snoozeMinutes }
     return NotificationCompat.Builder(this, CHANNEL_ID)
+        .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
         .setSmallIcon(R.mipmap.ic_launcher)
         .setContentTitle(request.label)
         .setContentText(if (request.isTest) "Your test alarm works." else "LAFINA alarm")

@@ -47,7 +47,8 @@ export const ReminderPermissionModal: React.FC<ReminderPermissionModalProps> = (
 
   if (!visible) return null;
 
-  const notificationsOk = status?.notificationsEnabled ?? false;
+  const notificationsOk = !!status?.notificationsEnabled &&
+    status.callChannel !== 'blocked' && status.reminderChannel !== 'blocked';
   const exactAlarmsOk = status?.canScheduleExactAlarms ?? false;
   const fullScreenOk = status?.canUseFullScreenIntent ?? false;
   const batteryAvailable = Boolean(alarmHealth?.available);
@@ -273,11 +274,11 @@ export const ReminderPermissionModal: React.FC<ReminderPermissionModalProps> = (
                   <Text style={[styles.itemTitle, themed.primaryText]}>
                     Battery Saver
                   </Text>
-                  {alarmHealth?.ignoringBatteryOptimizations ? (
+                  {alarmHealth?.ignoringBatteryOptimizations && !alarmHealth.backgroundRestricted ? (
                     <View style={styles.statusBadgeGranted}>
                       <CheckCircle2 size={14} color={colors.success} />
                       <Text style={[styles.statusTextGranted, { color: colors.success }]}>
-                        Unrestricted
+                        Optimisation off
                       </Text>
                     </View>
                   ) : (
@@ -295,7 +296,7 @@ export const ReminderPermissionModal: React.FC<ReminderPermissionModalProps> = (
                 </View>
                 <Text style={[styles.itemDescription, themed.mutedText]}>
                   {batteryOk
-                    ? 'Background battery settings allow scheduled alarms.'
+                    ? 'Android reports no background restriction for LAFINA.'
                     : 'This phone’s battery saver may stop alarms. Set LAFINA to “Don’t optimize” or “No restrictions”.'}
                 </Text>
               </View>

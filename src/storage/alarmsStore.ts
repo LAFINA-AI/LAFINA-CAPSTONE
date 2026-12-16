@@ -240,7 +240,8 @@ export const alarmsStore = {
         : current.oneShotDate;
     executor.executeSync(
       `UPDATE alarms SET hour = ?, minute = ?, repeat_days = ?, one_shot_date = ?, label = ?, enabled = ?,
-        snooze_minutes = ?, vibrate = ?, sound_uri = ?, briefing = ?, generation = generation + 1, updated_at = ?
+        snooze_minutes = ?, vibrate = ?, sound_uri = ?, briefing = ?, generation = generation + 1,
+        next_trigger_at = NULL, updated_at = ?
        WHERE id = ? AND user_id = ?`,
       [
         merged.hour,

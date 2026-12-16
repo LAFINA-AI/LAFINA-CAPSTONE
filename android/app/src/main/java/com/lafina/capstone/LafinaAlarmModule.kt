@@ -67,7 +67,16 @@ class LafinaAlarmModule(private val reactContext: ReactApplicationContext) :
         for (removed in registry.replaceAll(definitions)) LafinaAlarms.cancelBookings(reactContext, removed)
         val now = System.currentTimeMillis()
         for (stored in registry.all()) {
-          val next = LafinaAlarms.book(reactContext, stored)
+          val next = try {
+            LafinaAlarms.book(reactContext, stored)
+          } catch (_: Exception) {
+            result.pushMap(Arguments.createMap().apply {
+              putString("id", stored.id)
+              putNull("nextTriggerMs")
+              putBoolean("failed", true)
+            })
+            continue
+          }
           // Clean up any past one-shot alarm whose service was killed while ringing,
           // without disabling an alarm that is actively ringing right now (Snooze must keep working).
           val isCurrentlyRinging =
@@ -86,6 +95,7 @@ class LafinaAlarmModule(private val reactContext: ReactApplicationContext) :
           }
           result.pushMap(Arguments.createMap().apply {
             putString("id", stored.id)
+            putBoolean("exact", LafinaAlarms.isExact(reactContext, stored.id))
             if (next != null) putDouble("nextTriggerMs", next.toDouble()) else putNull("nextTriggerMs")
           })
         }
@@ -188,6 +198,9 @@ class LafinaAlarmModule(private val reactContext: ReactApplicationContext) :
             "notificationsEnabled",
             NotificationManagerCompat.from(reactContext).areNotificationsEnabled() && !channelBlocked)
         putBoolean("ignoringBatteryOptimizations", power.isIgnoringBatteryOptimizations(reactContext.packageName))
+        putBoolean("backgroundRestricted",
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+                (reactContext.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager).isBackgroundRestricted)
         putString("manufacturer", Build.MANUFACTURER ?: "")
       })
     } catch (e: Exception) {

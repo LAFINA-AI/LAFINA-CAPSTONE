@@ -24,6 +24,7 @@ import {onTimeRate, profileStatisticsStore} from '../../src/storage/profileStati
 import {
   PERMISSION_READ_TIMEOUT_MS,
   readReminderHealth,
+  scheduleTestReminderCall,
   recoverReminderHealth,
   RECOVERY_TIMEOUT_MS,
 } from '../../src/scheduler/reminderHealth';
@@ -217,6 +218,35 @@ describe('AGY-PORT 09 reminder health (Android access)', () => {
 });
 
 describe('AGY-PORT 09 reminder health (recovery)', () => {
+  it('only creates a one-minute test call for the current owner', async () => {
+    const a = owner('test-call');
+    expect(await scheduleTestReminderCall(a)).toBe(false);
+    userStore.setCurrentUser(a);
+    const before = Date.now();
+    expect(await scheduleTestReminderCall(a)).toBe(true);
+    expect(native().scheduleExactAlarm).toHaveBeenCalledWith(expect.objectContaining({
+      ownerId: a, style: 'call', task: 'Test reminder call',
+    }));
+    const registration = native().scheduleExactAlarm.mock.calls.find(([entry]) => entry.ownerId === a)![0];
+    expect(registration.triggerAtMs).toBeGreaterThanOrEqual(before + 60_000);
+    expect(registration.triggerAtMs).toBeLessThanOrEqual(Date.now() + 60_000);
+  });
+
+  it('keeps the delivery evidence without counting a past booking as upcoming', () => {
+    const a = owner('late');
+    const id = `${a}-late`;
+    userStore.setCurrentUser(a);
+    reminder(id, a, -120_000);
+    deliveryStore.recordRegistration(id, deliveryStore.get(id)!.generation, 'registered');
+    nativeReceipt(id, 'posted');
+    nativeReceipt(id, 'lock_screen_opened');
+    const evidence = reminderHealthStore.read(a);
+    expect(evidence).toMatchObject({armed: 0, registered: 0});
+    expect(evidence.recent.map(item => item.label)).toEqual(expect.arrayContaining([
+      'Call notification requested', 'Call screen opened while locked',
+    ]));
+  });
+
   it('runs the existing reconciler only for the signed-in owner and never claims a ring', async () => {
     const a = owner('recover');
     const spy = jest.spyOn(reconciler, 'reconcileReminderDelivery');

@@ -1,0 +1,60 @@
+Local Android update verification, 16 December 2026 UTC
+Base f245bb0fa53448b7c134b65c0a4e5e5d1285f5f6, version 1.0.13 build 109
+
+First preflight run
+The interrupted-cancellation test failed when the retry also repeated cancellations. Kept interrupted cancellations for the next pass. No changes to this test.
+Test Suites: 1 failed, 267 passed, 268 total
+Tests:       1 failed, 1 skipped, 3545 passed, 3547 total
+
+npm run preflight (final run, selected results)
+> tsc --noEmit
+> eslint src __tests__ App.tsx index.js --max-warnings 0
+> jest --runInBand
+PASS __tests__/scheduler/auditA4InterruptedReconcile.test.ts (8.147 s)
+PASS __tests__/scheduler/alarms.test.tsx
+PASS __tests__/ui/agyPort09ProfileHealth.test.tsx
+PASS __tests__/audit/batch2CardEditButtons.test.tsx
+PASS __tests__/scheduler/agyPort03Delivery.test.ts
+PASS __tests__/storage/agyPort09HealthPreferencesStats.test.ts
+Test Suites: 268 passed, 268 total
+Tests:       1 skipped, 3546 passed, 3547 total
+Time:        631.902 s, estimated 734 s
+> node scripts/check-architecture.mjs
+PASS: 550 TypeScript modules checked; 0 import cycles, 0 forbidden business/Gmail/Kokoro or unapproved legacy study-tool dependencies; 128 offline leaves reach no network API or online module (transitive, dynamic imports included).
+
+node --test scripts/tests/release-update.test.mjs
+ℹ tests 8
+ℹ pass 8
+ℹ fail 0
+
+Android Studio Java runtime hit a restricted-method warning during SQLite CMake configuration. The workflow JDK 17 succeeded.
+cd android
+.\gradlew.bat --offline --no-daemon --max-workers=2 --console=plain :app:testDebugUnitTest :app:assembleRelease -PreactNativeArchitectures=arm64-v8a
+> Task :app:testDebugUnitTest UP-TO-DATE
+> Task :app:lintVitalRelease
+> Task :app:assembleRelease
+BUILD SUCCESSFUL in 5m 9s
+570 actionable tasks: 21 executed, 549 up-to-date
+Gradle JUnit XML (app/build/test-results/testDebugUnitTest)
+com.lafina.capstone.AlarmScheduleTest tests=16 failures=0 skipped=0 errors=0
+com.lafina.capstone.AlertPreferencesContractTest tests=6 failures=0 skipped=0 errors=0
+com.lafina.capstone.CorPdfWordsTest tests=5 failures=0 skipped=0 errors=0
+com.lafina.capstone.Cycle1NativeAuditTest tests=2 failures=0 skipped=0 errors=0
+com.lafina.capstone.FloatingOrbRulesTest tests=19 failures=0 skipped=0 errors=0
+com.lafina.capstone.LafinaAudioPlayerTest tests=1 failures=0 skipped=0 errors=0
+com.lafina.capstone.LafinaDeliveryContractTest tests=18 failures=0 skipped=0 errors=0
+com.lafina.capstone.LafinaIntentExtractorTest tests=8 failures=0 skipped=0 errors=0
+com.lafina.capstone.LafinaReminderTest tests=3 failures=0 skipped=0 errors=0
+com.lafina.capstone.LafinaSkillsFilesModuleTest tests=3 failures=0 skipped=0 errors=0
+com.lafina.capstone.LafinaSpeechToTextTest tests=7 failures=0 skipped=0 errors=0
+com.lafina.capstone.MicrophoneLeaseTest tests=14 failures=0 skipped=0 errors=0
+com.lafina.capstone.VoiceConversationRulesTest tests=16 failures=0 skipped=0 errors=0
+
+Local Release APK - apksigner verify --verbose --print-certs, aapt dump badging and SHA-256. CI will produce a separately signed file.
+package: name='com.lafina.capstone' versionCode='109' versionName='1.0.13' platformBuildVersionName='16' platformBuildVersionCode='36' compileSdkVersion='36' compileSdkVersionCodename='16'
+native-code: 'arm64-v8a'
+Verifies
+Verified using v2 scheme (APK Signature Scheme v2): true
+Verified using v3 scheme (APK Signature Scheme v3): false
+Signer #1 certificate SHA-256 digest: c87209e987f87abc27a535c0be835ae4ff469052ea054018ff6654174902bdfe
+F6D106B32040754B5AA7A947EBE7E3DBFCF2DBB02A9F6CF6E676B19D2F612BD1

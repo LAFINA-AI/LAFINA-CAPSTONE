@@ -32,6 +32,7 @@ import {
   snoozeReminderAction,
 } from '../../src/scheduler';
 import type {NativeDeliveryRegistration} from '../../src/scheduler';
+import {reminderDeliveryStyleStore} from '../../src/storage/reminderDeliveryStyleStore';
 
 const A = 'delivery-owner-a';
 const B = 'delivery-owner-b';
@@ -718,6 +719,115 @@ describe('review follow-up: text refresh and conservative fallback', () => {
   });
 });
 
+describe('idle delivery recovery', () => {
+  let fake: ReturnType<typeof installFakeRegistry>;
+  beforeEach(() => {
+    fake = installFakeRegistry();
+    native().claimForegroundDelivery = jest.fn(async () => 'claimed');
+  });
+  afterEach(() => {
+    delete native().claimForegroundDelivery;
+    delete native().deliverDueReminder;
+    fake.restore();
+  });
+
+  test('recovery of a missing notification never turns it into a call', async () => {
+    insert('quiet', A, -120_000);
+    reminderDeliveryStyleStore.set('quiet', 'notify');
+    native().deliverDueReminder = jest.fn(async () => 'already_claimed');
+    const emit = jest.spyOn(DeviceEventEmitter, 'emit');
+    await checkAndTriggerReminders(A);
+    expect(native().deliverDueReminder).toHaveBeenCalledWith(
+      expect.objectContaining({
+        reminderId: 'quiet',
+        generation: 1,
+        style: 'notify',
+        ownerId: A,
+      }),
+    );
+    expect(native().claimForegroundDelivery).not.toHaveBeenCalled();
+    expect(
+      emit.mock.calls.filter(call => call[0] === EVENT_CALL_TRIGGER),
+    ).toHaveLength(0);
+  });
+
+  test.each([true, false])(
+    'resume preserves an overdue alarm for an atomic claim, exact=%s',
+    async exact => {
+      insert('late', A, -120_000);
+      deliveryStore.recordRegistration('late', 1, 'registered');
+      fake.registry.set('late', {
+        reminderId: 'late',
+        ownerId: A,
+        generation: 1,
+        armed: true,
+        exact,
+        triggerAtMs: Date.parse(job('late').triggerAt),
+      });
+      native().claimForegroundDelivery.mockResolvedValueOnce('already_claimed');
+      const emit = jest.spyOn(DeviceEventEmitter, 'emit');
+      await rescheduleUserReminders(A);
+      expect(native().cancelAlarm).not.toHaveBeenCalled();
+      expect(native().claimForegroundDelivery).toHaveBeenCalledWith(
+        'late',
+        A,
+        1,
+      );
+      expect(
+        emit.mock.calls.filter(call => call[0] === EVENT_CALL_TRIGGER),
+      ).toHaveLength(0);
+    },
+  );
+
+  test('a missing live alarm overrides the historical receipt only after a successful claim', async () => {
+    insert('dropped', A, -120_000);
+    deliveryStore.recordRegistration('dropped', 1, 'registered');
+    const emit = jest.spyOn(DeviceEventEmitter, 'emit');
+    await rescheduleUserReminders(A);
+    await checkAndTriggerReminders(A);
+    expect(native().claimForegroundDelivery).toHaveBeenCalledTimes(1);
+    expect(
+      emit.mock.calls.filter(call => call[0] === EVENT_CALL_TRIGGER),
+    ).toHaveLength(1);
+  });
+
+  test('locking 20 seconds before an inexact booking leaves the native alert armed', async () => {
+    insert('early', A, 20_000);
+    deliveryStore.recordRegistration('early', 1, 'registered');
+    fake.registry.set('early', {
+      reminderId: 'early',
+      ownerId: A,
+      generation: 1,
+      armed: true,
+      exact: false,
+      triggerAtMs: Date.parse(job('early').triggerAt),
+    });
+    await checkAndTriggerReminders(A);
+    expect(native().claimForegroundDelivery).not.toHaveBeenCalled();
+    expect(job('early').state).toBe('armed');
+  });
+
+  test('a write during listing is booked before caching the fingerprint', async () => {
+    native().listDeliveryRegistrations.mockImplementationOnce(async () => {
+      insert('during-listing', A, 90_000);
+      return [];
+    });
+    insert('first', A, 120_000);
+    await reconcileIfDeliveryChanged(A);
+    expect(fake.registry.has('first')).toBe(true);
+    expect(fake.registry.has('during-listing')).toBe(true);
+    expect(await reconcileIfDeliveryChanged(A)).toBeNull();
+  });
+
+  test('a rejected registration gets one immediate recovery pass', async () => {
+    insert('retry', A, 90_000);
+    native().scheduleExactAlarm.mockRejectedValueOnce(new Error('transient'));
+    await reconcileReminderDelivery(A);
+    expect(native().scheduleExactAlarm).toHaveBeenCalledTimes(2);
+    expect(fake.registry.has('retry')).toBe(true);
+  });
+});
+
 describe('reconcile failure is contained', () => {
   test('a storage failure is reported, not thrown, and nothing is cancelled', async () => {
     const fake = installFakeRegistry();
@@ -831,9 +941,7 @@ describe('pre-advance remediation: one engine per generation and no stale regist
       // JS wins the claim: it rings exactly once with the captured generation.
       module.claimForegroundDelivery = jest.fn(async () => 'claimed');
       await checkAndTriggerReminders(A);
-      expect(remindersStore.getReminderById('r-gap')!.status).toBe(
-        'triggered',
-      );
+      expect(remindersStore.getReminderById('r-gap')!.status).toBe('triggered');
       const rings = emit.mock.calls.filter(
         call => call[0] === EVENT_CALL_TRIGGER,
       );

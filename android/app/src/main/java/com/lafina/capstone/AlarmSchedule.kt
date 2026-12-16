@@ -119,6 +119,26 @@ data class AlarmDefinition(
 }
 
 object AlarmSchedule {
+  /** Keep the original occurrence identity when Android delivers late or the app restarts. */
+  fun pendingOccurrence(at: Long, now: Long, fired: Long): Long? =
+      at.takeIf { it > 0L && it > fired && it <= now && now - it <= DeliveryContract.LATE_GRACE_MS }
+
+  /** A permission change or rejected alarm-clock request must not silently lose a wakeup. */
+  fun bookWakeup(exactAllowed: Boolean, clock: (() -> Unit)?, exact: () -> Unit, inexact: () -> Unit): Boolean {
+    if (exactAllowed) {
+      for (attempt in listOfNotNull(clock, exact)) {
+        try {
+          attempt()
+          return true
+        } catch (_: SecurityException) {
+        } catch (_: IllegalStateException) {
+        }
+      }
+    }
+    inexact() // Propagate a final rejection to the caller for recovery and user feedback.
+    return false
+  }
+
   /**
    * The next time this alarm rings strictly after [now], or null when it never
    * will (disabled, or a one-shot whose moment has passed). A clock time that

@@ -1,4 +1,4 @@
-import {DeviceEventEmitter} from 'react-native';
+import {AppState, DeviceEventEmitter} from 'react-native';
 import {callLifecycle} from './callLifecycle';
 import {remindersStore} from '../storage/remindersStore';
 import {db} from '../storage/database';
@@ -7,6 +7,7 @@ import {deliveryStore} from '../storage/deliveryStore';
 import {cancelReminderAlarm, finishNativeIncomingCall} from './reminderAlarm';
 import {
   claimForegroundRing,
+  LATE_GRACE_MS,
   readLiveNativeRegistrations,
   reconcileIfDeliveryChanged,
   shouldDispatchInJs,
@@ -21,14 +22,16 @@ export const EVENT_CALL_TRIGGER = 'LAFINA_CALL_TRIGGER';
 
 /**
  * Checks for due reminders and dispatches the call trigger if any are found.
- * Compares triggerAt with the current time (checks if triggerAt is <= current time + 30s).
+ * A look-ahead must never claim an upcoming alarm before the phone locks.
  *
  * AGY-PORT 03: this is the fallback engine only. A generation the native
  * AlarmManager registry holds is left to Android, so one reminder generation
  * never rings from both engines.
  */
 const isPollValid = (userId: string, seq: number): boolean =>
-  seq === pollerSeq && (activeUserId === null || activeUserId === userId);
+  AppState.currentState === 'active' &&
+  seq === pollerSeq &&
+  (activeUserId === null || activeUserId === userId);
 
 const runReminderPoll = async (userId: string, seq: number): Promise<void> => {
   if (!isPollValid(userId, seq)) return;
@@ -42,8 +45,10 @@ const runReminderPoll = async (userId: string, seq: number): Promise<void> => {
       if (!isPollValid(userId, seq)) return;
       const triggerTime = new Date(reminder.triggerAt);
 
-      // Only trigger if triggerTime has passed or is within 30s
-      if (triggerTime.getTime() <= now.getTime() + 30 * 1000) {
+      if (
+        triggerTime <= now &&
+        triggerTime.getTime() >= now.getTime() - LATE_GRACE_MS
+      ) {
         if (!registrationsRead) {
           liveRegistrations = await readLiveNativeRegistrations();
           if (!isPollValid(userId, seq)) return;
@@ -70,7 +75,8 @@ const runReminderPoll = async (userId: string, seq: number): Promise<void> => {
           !current ||
           current.userId !== userId ||
           (current.status !== 'pending' && current.status !== 'snoozed') ||
-          new Date(current.triggerAt).getTime() > Date.now() + 30 * 1000
+          current.triggerAt !== reminder.triggerAt ||
+          new Date(current.triggerAt).getTime() > Date.now()
         ) {
           continue;
         }
@@ -78,13 +84,20 @@ const runReminderPoll = async (userId: string, seq: number): Promise<void> => {
         // Exactly one engine per generation: native may have fired since the
         // listing above; after this claim it can no longer ring this one.
         const job = deliveryStore.get(reminder.id);
-        if (!(await claimForegroundRing(reminder.id, userId, job?.generation)))
+        if (
+          job &&
+          (callLifecycle.protects(userId, reminder.id, job.generation) ||
+            deliveryStore.hasNativeFire(reminder.id, userId, job.generation))
+        )
+          continue;
+        if (
+          !(await claimForegroundRing(reminder.id, userId, job?.generation, {
+            task: current.task,
+            triggerAtMs: triggerTime.getTime(),
+          }))
+        )
           continue;
         if (!isPollValid(userId, seq)) return;
-
-        console.log(
-          `[ReminderPoller] Triggering reminder: ${reminder.id} - ${reminder.task}`,
-        );
 
         // 1. Re-verify inside the write transaction (user may have acknowledged,
         // snoozed, edited, or deleted while claimForegroundRing awaited native).
@@ -106,8 +119,7 @@ const runReminderPoll = async (userId: string, seq: number): Promise<void> => {
             !row ||
             row.user_id !== userId ||
             (row.status !== 'pending' && row.status !== 'snoozed') ||
-            new Date(String(row.trigger_at ?? '')).getTime() >
-              Date.now() + 30 * 1000
+            new Date(String(row.trigger_at ?? '')).getTime() > Date.now()
           ) {
             return;
           }

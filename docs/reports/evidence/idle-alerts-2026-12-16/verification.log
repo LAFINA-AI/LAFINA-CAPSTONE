@@ -1,0 +1,64 @@
+npm run preflight
+> tsc --noEmit
+> eslint src __tests__ App.tsx index.js --max-warnings 0
+> jest --runInBand
+FAIL __tests__/audit/batch2CardEditButtons.test.tsx (8.119 s)
+    Unable to find an element with testID: call-task-delivery-notify
+      at Object.getByTestId (__tests__/audit/batch2CardEditButtons.test.tsx:105:25)
+      at Object.toBe (__tests__/audit/batch2CardEditButtons.test.tsx:258:33)
+Test Suites: 1 failed, 267 passed, 268 total
+Tests:       2 failed, 1 skipped, 3533 passed, 3536 total
+Snapshots:   0 total
+Time:        795.361 s
+
+Isolated rerun with current date
+  ● Batch 2 card Edit buttons and inline-edit fixes › ActionCardHost renders Edit button and inline editor on ReminderDraftCard, CalendarDraftCard, and NoteDraftCard
+    Unable to find an element with testID: call-task-delivery-notify
+  ● Batch 2 card Edit buttons and inline-edit fixes › editReviewedCommand supports create_alarm, update_alarm, reschedule_reminder, and snooze_reminder
+    Expected: "proposal"
+    Received: "clarify"
+Test Suites: 1 failed, 1 total
+Tests:       2 failed, 4 passed, 6 total
+
+Isolated rerun with process-local Date fixed to fixture reference Dec 4, 2026 09:00
+PASS __tests__/audit/batch2CardEditButtons.test.tsx (36.128 s)
+  Batch 2 card Edit buttons and inline-edit fixes
+    √ ActionCardHost renders Edit button and inline editor on ReminderDraftCard, CalendarDraftCard, and NoteDraftCard (9906 ms)
+    √ editReviewedCommand supports create_alarm, update_alarm, reschedule_reminder, and snooze_reminder (26 ms)
+    √ editReviewedCommand preserves pending category and notes on update_task and category on update_note (21 ms)
+    √ ChatMessageItem shows Edit button on confirmed review bubble with entity info (18 ms)
+    √ quickChatTargetFor routes alarms to Tools -> Alarms and honors openEditor flag (7 ms)
+    √ reviseMultiItem accepts 12-hour times and normalizes to HH:MM (5 ms)
+
+Test Suites: 1 passed, 1 total
+Tests:       6 passed, 6 total
+Snapshots:   0 total
+Time:        39.449 s
+Ran all test suites within paths "__tests__/audit/batch2CardEditButtons.test.tsx".
+
+
+> lafina-capstone@1.0.12 check:architecture
+> node scripts/check-architecture.mjs
+
+PASS: 550 TypeScript modules checked; 0 import cycles, 0 forbidden business/Gmail/Kokoro or unapproved legacy study-tool dependencies; 128 offline leaves reach no network API or online module (transitive, dynamic imports included).
+
+Android Gradle --offline --no-daemon --max-workers=3 :app:testDebugUnitTest
+BUILD SUCCESSFUL in 3m 26s
+186 actionable tasks: 27 executed, 159 up-to-date
+com.lafina.capstone.AlarmScheduleTest tests=13 skipped=0 failures=0 errors=0
+com.lafina.capstone.AlertPreferencesContractTest tests=6 skipped=0 failures=0 errors=0
+com.lafina.capstone.CorPdfWordsTest tests=5 skipped=0 failures=0 errors=0
+com.lafina.capstone.Cycle1NativeAuditTest tests=2 skipped=0 failures=0 errors=0
+com.lafina.capstone.FloatingOrbRulesTest tests=19 skipped=0 failures=0 errors=0
+com.lafina.capstone.LafinaAudioPlayerTest tests=1 skipped=0 failures=0 errors=0
+com.lafina.capstone.LafinaDeliveryContractTest tests=18 skipped=0 failures=0 errors=0
+com.lafina.capstone.LafinaIntentExtractorTest tests=8 skipped=0 failures=0 errors=0
+com.lafina.capstone.LafinaReminderTest tests=3 skipped=0 failures=0 errors=0
+com.lafina.capstone.LafinaSkillsFilesModuleTest tests=3 skipped=0 failures=0 errors=0
+com.lafina.capstone.LafinaSpeechToTextTest tests=7 skipped=0 failures=0 errors=0
+com.lafina.capstone.MicrophoneLeaseTest tests=14 skipped=0 failures=0 errors=0
+com.lafina.capstone.VoiceConversationRulesTest tests=16 skipped=0 failures=0 errors=0
+
+Isolated native harness assembleDebug
+BUILD SUCCESSFUL in 1m 47s
+35 actionable tasks: 22 executed, 13 up-to-date

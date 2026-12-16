@@ -33,14 +33,17 @@ class AlarmFireReceiver : BroadcastReceiver() {
       val registry = LafinaAlarms.registry(context)
       val current = registry.get(alarmId) ?: return
       // A booking from before the last change never rings.
-      if (current.generation != generation) return
+      if (current.generation != generation || !current.enabled) return
+      if (isSnooze && current.snoozeUntilMs != triggerAt) return
+      if (!LafinaAlarms.markFired(context, current, triggerAt, isSnooze)) return
       if (isSnooze) {
-        if (current.snoozeUntilMs <= 0L) return
         registry.put(current.copy(snoozeUntilMs = 0L))
-      } else {
-        if (!current.enabled) return
-        if (current.isRepeating) {
+      } else if (current.isRepeating) {
+        try {
           LafinaAlarms.bookFollowing(context, current, maxOf(now, triggerAt))
+        } catch (_: Exception) {
+          // A rejected future booking must not silence the current alarm.
+          LafinaAlarms.recordEvent(context, AlarmEvent(alarmId, "booking_failed", now, generation))
         }
       }
       current

@@ -45,8 +45,13 @@ const EVENT_LABELS: Record<string, string> = {
   superseded: 'Alarm replaced by a newer one',
   suppressed: 'Held back: already done or acknowledged',
   suppressed_inactive_owner: 'Held back: another account is signed in',
-  fired: 'Alarm went off on Android',
-  posted: 'Notification shown',
+  fired: 'Android processed the alarm',
+  posted: 'Call notification requested',
+  posted_notification: 'Reminder notification requested',
+  post_failed: 'Android could not post the notification',
+  lock_screen_opened: 'Call screen opened while locked',
+  call_timeout: 'Call timed out',
+  deadline_failed: 'Call timeout or retry could not be scheduled',
   post_denied: 'Notification blocked by Android',
   handed_to_app: 'Call opened in the app on screen',
   js_dispatched: 'Due time reached while the app was open',
@@ -111,8 +116,9 @@ export const reminderHealthStore = {
          COALESCE(SUM(j.state = 'armed' AND j.registration_state = 'failed'), 0) AS blocked,
          COALESCE(SUM(j.state = 'armed' AND j.registration_state = 'suppressed'), 0) AS suppressed
        FROM reminder_delivery_jobs j
-       WHERE j.user_id = ?`,
-      [userId],
+       WHERE j.user_id = ?
+         AND (j.state <> 'armed' OR julianday(j.trigger_at) > julianday(?))`,
+      [userId, new Date().toISOString()],
     ).rows?.[0];
     const recent = (db.executeSync(
       `SELECT event, origin, occurred_at FROM reminder_delivery_events

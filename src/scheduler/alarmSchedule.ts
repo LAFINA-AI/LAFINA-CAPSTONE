@@ -45,6 +45,7 @@ export const EVERY_DAY = 127;
 export const bitForDate = (date: Date): number => 1 << (date.getDay() + 6) % 7;
 
 export interface AlarmTiming {
+  lastOutcome?: string | null;
   hour: number;
   minute: number;
   repeatDays: number;
@@ -81,7 +82,7 @@ export const nextAlarmTrigger = (
   alarm: AlarmTiming,
   now: Date = new Date(),
 ): Date | null => {
-  if (!alarm.enabled) return null;
+  if (!alarm.enabled || alarm.lastOutcome === 'booking_failed') return null;
   if (alarm.repeatDays & EVERY_DAY) {
     for (let offset = 0; offset <= 7; offset++) {
       const day = new Date(now);

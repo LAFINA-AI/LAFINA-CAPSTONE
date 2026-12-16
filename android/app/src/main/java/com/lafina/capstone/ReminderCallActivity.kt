@@ -34,6 +34,16 @@ import android.window.OnBackInvokedDispatcher
 class ReminderCallActivity : Activity() {
   private val handler = Handler(Looper.getMainLooper())
   private var identity: DeliveryIdentity? = null
+  private var lastVisible: DeliveryIdentity? = null
+
+  override fun onWindowFocusChanged(hasFocus: Boolean) {
+    super.onWindowFocusChanged(hasFocus)
+    val current = identity ?: return
+    if (hasFocus && isLocked() && !isFinishing && current != lastVisible) {
+      lastVisible = current
+      LafinaReminderModule.recordLockScreenOpened(this, current)
+    }
+  }
   private var task: String = ""
   private var waitingForUnlock = false
   private var backInvokedCallback: OnBackInvokedCallback? = null

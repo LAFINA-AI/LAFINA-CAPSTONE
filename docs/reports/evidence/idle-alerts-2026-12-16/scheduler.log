@@ -1,0 +1,15 @@
+PASS tmp/idle-alert-check/idle.test.ts (17.713 s)
+  √ no registration after failed booking: app resume triggers a JS call 2 min late (429 ms)
+  √ Android has a late alarm, exact=true: resume cancels it and no call is dispatched (11 ms)
+  √ Android has a late alarm, exact=false: resume cancels it and no call is dispatched (8 ms)
+  √ no live booking or pending call but old registered receipt: foreground fallback never asks for a claim (7 ms)
+  √ 20 seconds before an inexact booking: JS claims and dispatches early (12 ms)
+  √ overdue beyond grace is marked missed with no JS call (8 ms)
+  √ failed calendar alarm booking resolves while next alarm still looks scheduled (283 ms)
+  √ job written during a registration listing can be skipped by the fingerprint on the next poll (11 ms)
+
+Test Suites: 1 passed, 1 total
+Tests:       8 passed, 8 total
+Snapshots:   0 total
+Time:        21.644 s
+Ran all test suites.

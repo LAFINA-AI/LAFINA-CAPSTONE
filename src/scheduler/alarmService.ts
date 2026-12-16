@@ -13,7 +13,13 @@ import {migrateAlarmReminders} from './alarmMigration';
 
 export interface AlarmNativeEvent {
   alarmId: string;
-  kind: 'fired' | 'dismissed' | 'snoozed' | 'timed_out' | 'one_shot_done';
+  kind:
+    | 'fired'
+    | 'dismissed'
+    | 'snoozed'
+    | 'timed_out'
+    | 'one_shot_done'
+    | 'booking_failed';
   atMs: number;
   generation: number;
 }
@@ -23,15 +29,21 @@ export interface AlarmHealth {
   canUseFullScreenIntent: boolean;
   notificationsEnabled: boolean;
   ignoringBatteryOptimizations: boolean;
+  backgroundRestricted?: boolean;
   manufacturer: string;
   /** False when nothing native is available (tests without it, other platforms). */
   available: boolean;
 }
 
+interface Booking {
+  id: string;
+  nextTriggerMs: number | null;
+  exact?: boolean;
+  failed?: boolean;
+}
+
 interface NativeAlarmModule {
-  reconcile(
-    alarms: Record<string, unknown>[],
-  ): Promise<{id: string; nextTriggerMs: number | null}[]>;
+  reconcile(alarms: Record<string, unknown>[]): Promise<Booking[]>;
   drainEvents(): Promise<AlarmNativeEvent[]>;
   testAlarm(seconds: number): Promise<number>;
   testAlarmWithSound?: (
@@ -75,8 +87,9 @@ const AGGRESSIVE_OEMS =
 
 export const needsBatteryGuidance = (health: AlarmHealth): boolean =>
   health.available &&
-  !health.ignoringBatteryOptimizations &&
-  AGGRESSIVE_OEMS.test(health.manufacturer);
+  (health.backgroundRestricted === true ||
+    (!health.ignoringBatteryOptimizations &&
+      AGGRESSIVE_OEMS.test(health.manufacturer)));
 
 /** How long after Dismiss opening LAFINA still plays the morning briefing. */
 export const BRIEFING_WINDOW_MS = 10 * 60 * 1000;
@@ -85,8 +98,13 @@ const NATIVE_ALARM_TIMEOUT_MS = 5_000;
 
 const boundedNativeAlarm = <T>(work: Promise<T>, what: string): Promise<T> =>
   new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() =>
-        reject(new Error(`${what} did not answer within ${NATIVE_ALARM_TIMEOUT_MS} ms`)),
+    const timer = setTimeout(
+      () =>
+        reject(
+          new Error(
+            `${what} did not answer within ${NATIVE_ALARM_TIMEOUT_MS} ms`,
+          ),
+        ),
       NATIVE_ALARM_TIMEOUT_MS,
     );
     work.then(
@@ -105,6 +123,14 @@ let activeOwner: string | null = null;
 let lifecycleSeq = 0;
 let lifecycleActive = false;
 let pending: Promise<void> = Promise.resolve();
+// Booking results refresh the UI without triggering another store reconciliation.
+const bookingListeners = new Set<(owner: string) => void>();
+export const onAlarmBookingsChanged = (listener: (owner: string) => void) => {
+  bookingListeners.add(listener);
+  return () => {
+    bookingListeners.delete(listener);
+  };
+};
 const briefingListeners = new Set<(alarm: Alarm) => void>();
 
 /** True while `startAlarmLifecycle` is actively observing `userId`'s alarms. */
@@ -128,9 +154,10 @@ export const onAlarmDismissedForBriefing = (
  */
 export const reconcileAlarms = (
   userId: string | null,
-  expectedSeq?: number,
+  expectedSeq: number = lifecycleSeq,
 ): Promise<void> => {
-  const isStale = () => expectedSeq !== undefined && expectedSeq !== lifecycleSeq;
+  const isStale = () =>
+    expectedSeq !== undefined && expectedSeq !== lifecycleSeq;
   if (isStale()) return Promise.resolve();
   const run = async (): Promise<void> => {
     if (isStale()) return;
@@ -148,35 +175,78 @@ export const reconcileAlarms = (
       });
       return;
     }
-    try {
-      const booked = await boundedNativeAlarm(
-        Promise.resolve(module.reconcile(alarms.map(toNative))),
-        'Alarm reconcile',
-      );
-      if (isStale()) return;
-      const existingById = new Map(alarms.map(a => [a.id, a.nextTriggerAt]));
-      const bookedById = new Map<string, string | null>();
-      for (const entry of booked) {
-        if (!entry || typeof entry.id !== 'string') continue;
-        bookedById.set(
-          entry.id,
-          typeof entry.nextTriggerMs === 'number' &&
-            Number.isFinite(entry.nextTriggerMs)
-            ? new Date(entry.nextTriggerMs).toISOString()
-            : null,
+    const expected = new Set(
+      alarms
+        .filter(
+          alarm => nextAlarmTrigger({...alarm, lastOutcome: null}) !== null,
+        )
+        .map(alarm => alarm.id),
+    );
+    const failed = (alarm: Alarm, entry?: Booking) =>
+      alarm.enabled &&
+      (!entry ||
+        entry.failed ||
+        (expected.has(alarm.id) && !Number.isFinite(entry.nextTriggerMs)));
+    let byId = new Map<string, Booking>();
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const results = await boundedNativeAlarm(
+          Promise.resolve(module.reconcile(alarms.map(toNative))),
+          'Alarm reconcile',
         );
+        byId = new Map(results.map(entry => [entry.id, entry]));
+      } catch (error) {
+        console.warn('[alarmService] Could not confirm alarm bookings:', error);
       }
-      db.transactionSync(tx => {
-        for (const alarm of alarms) {
-          const nextIso = bookedById.get(alarm.id) ?? null;
-          if (existingById.get(alarm.id) !== nextIso) {
-            alarmsStore.setNextTrigger(alarm.id, nextIso, tx);
-          }
-        }
-      });
-    } catch (error) {
-      console.warn('[alarmService] Could not book alarms:', error);
+      if (isStale()) return;
+      // Native replaces the whole list. Never retry an obsolete owner's snapshot.
+      const current = userId ? alarmsStore.list(userId) : [];
+      if (
+        current.length !== alarms.length ||
+        current.some(
+          (item, index) =>
+            item.id !== alarms[index].id ||
+            item.generation !== alarms[index].generation,
+        )
+      )
+        return;
+      if (!alarms.some(alarm => failed(alarm, byId.get(alarm.id)))) break;
     }
+    let changed = false;
+    db.transactionSync(tx => {
+      for (const alarm of alarms) {
+        const entry = byId.get(alarm.id);
+        const error = failed(alarm, entry);
+        const next = entry?.nextTriggerMs;
+        const nextIso =
+          !error && next != null && Number.isFinite(next)
+            ? new Date(next).toISOString()
+            : null;
+        if (alarm.nextTriggerAt !== nextIso) {
+          alarmsStore.setNextTrigger(alarm.id, nextIso, tx);
+          changed = true;
+        }
+        const outcome = error
+          ? 'booking_failed'
+          : nextIso && entry?.exact === false
+          ? 'booked_inexact'
+          : alarm.lastOutcome === 'booking_failed' ||
+            alarm.lastOutcome === 'booked_inexact'
+          ? 'registered'
+          : null;
+        if (outcome && outcome !== alarm.lastOutcome) {
+          alarmsStore.recordOutcome(
+            alarm.id,
+            outcome,
+            new Date().toISOString(),
+            tx,
+          );
+          changed = true;
+        }
+      }
+    });
+    if (changed && userId)
+      bookingListeners.forEach(listener => listener(userId));
   };
   pending = pending.then(run, run);
   return pending;
@@ -188,7 +258,8 @@ export const syncAlarmEvents = async (
   now: number = Date.now(),
   expectedSeq?: number,
 ): Promise<AlarmNativeEvent[]> => {
-  const isStale = () => expectedSeq !== undefined && expectedSeq !== lifecycleSeq;
+  const isStale = () =>
+    expectedSeq !== undefined && expectedSeq !== lifecycleSeq;
   if (isStale()) return [];
   const module = native();
   if (!module) return [];

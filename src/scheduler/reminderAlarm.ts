@@ -52,7 +52,16 @@ export interface NativeDeliveryReceipt {
   generation: number;
 }
 
+export type ReminderChannel =
+  | 'high'
+  | 'standard'
+  | 'silent'
+  | 'blocked'
+  | 'unknown';
+
 export interface ReminderPermissionStatus {
+  callChannel?: ReminderChannel;
+  reminderChannel?: ReminderChannel;
   canScheduleExactAlarms: boolean;
   canUseFullScreenIntent: boolean;
   notificationsEnabled: boolean;
@@ -110,6 +119,12 @@ interface LafinaReminderNativeModule {
   listDeliveryRegistrations?: () => Promise<NativeDeliveryRegistration[]>;
   setDeliveryOwner?: (ownerId: string) => Promise<boolean>;
   /** Exactly-one-engine claim for the in-app fallback ringer. */
+  deliverDueReminder?: (
+    options: Omit<
+      ScheduleAlarmOptions,
+      'autoSnoozeMinutes' | 'remainingSnoozes'
+    >,
+  ) => Promise<string>;
   claimForegroundDelivery?: (
     reminderId: string,
     ownerId: string,

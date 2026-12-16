@@ -8,7 +8,6 @@ import android.content.SharedPreferences
 import android.net.Uri
 import android.os.Build
 import java.time.ZoneId
-import java.time.ZonedDateTime
 
 /**
  * Alarm phase A1: books LAFINA alarms with AlarmManager.setAlarmClock, the
@@ -58,33 +57,70 @@ object LafinaAlarms {
 
   private fun zone(): ZoneId = ZoneId.systemDefault()
 
-  /** Books the regular occurrence and any snooze still ahead. Returns the next ring (ms) or null. */
+  private fun bookings(context: Context) =
+      context.getSharedPreferences("lafina_alarm_bookings_v1", Context.MODE_PRIVATE)
+
+  fun isExact(context: Context, id: String) = bookings(context).getBoolean("exact:$id", true)
+
+  /** Called under LOCK. An already queued broadcast can race a recovery booking. */
+  fun markFired(context: Context, alarm: AlarmDefinition, at: Long, snooze: Boolean): Boolean {
+    val prefs = bookings(context)
+    val key = "fired:$snooze:${alarm.id}"
+    if (prefs.getLong("gen:${alarm.id}", -1L) == alarm.generation && prefs.getLong(key, 0L) >= at) return false
+    prefs.edit().putLong("gen:${alarm.id}", alarm.generation).putLong(key, at).commit()
+    return true
+  }
+
+  /** Replace in place. Cancelling first would lose a working wakeup if Android refuses the update. */
   fun book(context: Context, definition: AlarmDefinition): Long? {
-    cancelBookings(context, definition.id)
+    val id = definition.id
+    if (!definition.enabled) {
+      cancelBookings(context, id)
+      return null
+    }
+    val prefs = bookings(context)
     val now = System.currentTimeMillis()
+    val same = prefs.getLong("gen:$id", -1L) == definition.generation
     val snooze = definition.snoozeUntilMs.takeIf { it > now }
-    val regular =
-        if (!definition.isRepeating && snooze != null) {
-          null
-        } else {
-          AlarmSchedule.nextTrigger(definition.copy(snoozeUntilMs = 0L), ZonedDateTime.now(zone()))
-              ?.toInstant()
-              ?.toEpochMilli()
-        }
-    regular?.let { setClock(context, fireIntent(context, definition.id, definition.generation, it, false), it) }
-    snooze?.let { setClock(context, fireIntent(context, definition.id, definition.generation, it, true), it) }
+        ?: AlarmSchedule.pendingOccurrence(definition.snoozeUntilMs, now, if (same) prefs.getLong("fired:true:$id", 0L) else 0L)
+    val regular = if (!definition.isRepeating && snooze != null) null else {
+      AlarmSchedule.pendingOccurrence(if (same) prefs.getLong("regular:$id", 0L) else 0L, now, prefs.getLong("fired:false:$id", 0L))
+          ?: AlarmSchedule.nextTrigger(definition.copy(snoozeUntilMs = 0L), java.time.Instant.ofEpochMilli(now).atZone(zone()))
+              ?.toInstant()?.toEpochMilli()
+    }
+    val editor = prefs.edit().putLong("gen:$id", definition.generation).putLong("regular:$id", regular ?: 0L)
+    if (!same) editor.remove("fired:false:$id").remove("fired:true:$id")
+    editor.commit()
+    var exact = true
+    var rejection: Exception? = null
+    for ((isSnooze, at) in listOf(false to regular, true to snooze)) {
+      try {
+        if (at == null) cancelOccurrence(context, id, isSnooze)
+        else if (!setClock(context, fireIntent(context, id, definition.generation, at, isSnooze), maxOf(now, at))) exact = false
+      } catch (e: Exception) {
+        rejection = e // Still try the other occurrence.
+      }
+    }
+    rejection?.let { throw it }
+    prefs.edit().putBoolean("exact:$id", exact).apply()
     return listOfNotNull(regular, snooze).minOrNull()
   }
 
   /** After a regular ring: books the occurrence that follows [firedAtMs]. */
   fun bookFollowing(context: Context, definition: AlarmDefinition, firedAtMs: Long): Long? {
     val next = AlarmSchedule.followingTrigger(definition, firedAtMs, zone())?.toInstant()?.toEpochMilli() ?: return null
+    bookings(context).edit().putLong("regular:${definition.id}", next).commit()
     setClock(context, fireIntent(context, definition.id, definition.generation, next, false), next)
     return next
   }
 
   fun bookSnooze(context: Context, definition: AlarmDefinition, untilMs: Long) {
-    setClock(context, fireIntent(context, definition.id, definition.generation, untilMs, true), untilMs)
+    try {
+      setClock(context, fireIntent(context, definition.id, definition.generation, untilMs, true), untilMs)
+    } catch (_: Exception) {
+      // Keep the stored snooze for the next recovery pass and let the service release audio.
+      recordEvent(context, AlarmEvent(definition.id, "booking_failed", System.currentTimeMillis(), definition.generation))
+    }
   }
 
   /** A one-off ring [seconds] from now that touches no saved alarm. */
@@ -102,24 +138,19 @@ object LafinaAlarms {
   }
 
   fun cancelBookings(context: Context, alarmId: String) {
-    for (snooze in listOf(false, true)) {
-      val pending = PendingIntent.getBroadcast(
-          context,
-          REQUEST_CODE,
-          baseIntent(context, alarmId, snooze),
-          PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE)
-      if (pending != null) {
-        alarmManager(context).cancel(pending)
-        pending.cancel()
-      }
-    }
+    cancelOccurrence(context, alarmId, false)
+    cancelOccurrence(context, alarmId, true)
+    bookings(context).edit().remove("regular:$alarmId").remove("gen:$alarmId").remove("exact:$alarmId")
+        .remove("fired:false:$alarmId").remove("fired:true:$alarmId").apply()
   }
 
-  fun cancelSnooze(context: Context, alarmId: String) {
+  fun cancelSnooze(context: Context, alarmId: String) = cancelOccurrence(context, alarmId, true)
+
+  private fun cancelOccurrence(context: Context, alarmId: String, snooze: Boolean) {
     val pending = PendingIntent.getBroadcast(
         context,
         REQUEST_CODE,
-        baseIntent(context, alarmId, true),
+        baseIntent(context, alarmId, snooze),
         PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE)
     if (pending != null) {
       alarmManager(context).cancel(pending)
@@ -175,12 +206,11 @@ object LafinaAlarms {
         putExtra(EXTRA_IS_SNOOZE, snooze)
       }
 
-  private fun setClock(context: Context, intent: Intent, triggerAtMs: Long) {
+  private fun setClock(context: Context, intent: Intent, triggerAtMs: Long): Boolean {
     val operation = PendingIntent.getBroadcast(
         context, REQUEST_CODE, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-    val manager = alarmManager(context)
-    if (canScheduleExact(context)) {
-      val show = PendingIntent.getActivity(
+    return scheduleWakeup(context, triggerAtMs, operation) {
+      PendingIntent.getActivity(
           context,
           REQUEST_CODE,
           Intent(context, MainActivity::class.java).apply {
@@ -188,16 +218,16 @@ object LafinaAlarms {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
           },
           PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-      try {
-        manager.setAlarmClock(AlarmManager.AlarmClockInfo(triggerAtMs, show), operation)
-      } catch (_: SecurityException) {
-        manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, operation)
-      }
-    } else {
-      // Without exact-alarm access Android may ring a few minutes late; the
-      // Alarms screen shows a warning with a shortcut to the setting.
-      manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, operation)
     }
+  }
+
+  fun scheduleWakeup(context: Context, at: Long, operation: PendingIntent, show: (() -> PendingIntent)?): Boolean {
+    val manager = alarmManager(context)
+    return AlarmSchedule.bookWakeup(
+        canScheduleExact(context),
+        show?.let { intent -> { manager.setAlarmClock(AlarmManager.AlarmClockInfo(at, intent()), operation) } },
+        { manager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, operation) },
+        { manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, operation) })
   }
 
   // ---- Events for JS (native never writes lafina.db, ADR-016) ----

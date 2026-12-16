@@ -5,7 +5,7 @@ import {callLifecycle} from './callLifecycle';
 import {deliveryStore} from '../storage/deliveryStore';
 import {remindersStore} from '../storage/remindersStore';
 import {checkAndTriggerReminders} from './reminderPoller';
-import {reconcileReminderDelivery} from './deliveryReconciler';
+import {LATE_GRACE_MS, reconcileReminderDelivery} from './deliveryReconciler';
 import {createNextRecurringReminder} from './reminderActions';
 import {db} from '../storage/database';
 
@@ -15,8 +15,6 @@ export interface RescheduleSummary {
   missed: number;
   triggered: number;
 }
-
-const OVERDUE_MISSED_THRESHOLD_MS = 15 * 60 * 1000; // 15 minutes
 
 /**
  * Reconciles and reschedules all pending reminders for a user across lifecycle events
@@ -57,7 +55,7 @@ export const rescheduleUserReminders = async (
       if (triggerMs <= now) {
         // Overdue reminder
         const overdueBy = now - triggerMs;
-        if (overdueBy > OVERDUE_MISSED_THRESHOLD_MS) {
+        if (overdueBy > LATE_GRACE_MS) {
           // Beyond grace period -> mark as missed
           // A repeating reminder continues with its next future occurrence
           // (audit 2, B1); the reconcile pass below registers it.

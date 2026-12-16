@@ -11,6 +11,31 @@ import org.junit.Test
 
 /** Alarm phase A1: next occurrence, DST, time zones, snooze and the registry codec on the JVM. */
 class AlarmScheduleTest {
+  @Test fun recoverOnlyUnfiredOccurrencesInGrace() {
+    val now = 2_000_000L
+    assertEquals(now, AlarmSchedule.pendingOccurrence(now, now, 0L))
+    assertEquals(now - 1, AlarmSchedule.pendingOccurrence(now - 1, now, now - 2))
+    assertNull(AlarmSchedule.pendingOccurrence(now - 1, now, now - 1))
+    assertNull(AlarmSchedule.pendingOccurrence(now + 1, now, 0L))
+    assertNull(AlarmSchedule.pendingOccurrence(now - DeliveryContract.LATE_GRACE_MS - 1, now, 0L))
+  }
+
+  @Test fun rejectedClockTriesExactBeforeInexact() {
+    val calls = mutableListOf<String>()
+    assertTrue(AlarmSchedule.bookWakeup(true, { throw IllegalStateException() },
+        { calls.add("exact") }, { calls.add("inexact") }))
+    assertFalse(AlarmSchedule.bookWakeup(true, { throw SecurityException() },
+        { throw SecurityException() }, { calls.add("inexact") }))
+    assertFalse(AlarmSchedule.bookWakeup(false, { error("clock") },
+        { error("exact") }, { calls.add("inexact") }))
+    assertEquals(listOf("exact", "inexact", "inexact"), calls)
+  }
+
+  @Test(expected = SecurityException::class)
+  fun finalRejectionReachesCaller() {
+    AlarmSchedule.bookWakeup(true, null, { throw SecurityException() }, { throw SecurityException() })
+  }
+
   private val manila = ZoneId.of("Asia/Manila")
   private val newYork = ZoneId.of("America/New_York")
 

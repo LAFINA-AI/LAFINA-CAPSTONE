@@ -230,6 +230,24 @@ class LafinaReminderModule(private val reactContext: ReactApplicationContext) :
     }
   }
 
+  /** Recover a lost booking using the original delivery style, including quiet-hour notifications. */
+  @ReactMethod
+  fun deliverDueReminder(options: ReadableMap, promise: Promise) {
+    try {
+      val identity = DeliveryIdentity(
+          requireNotNull(options.getString("ownerId")),
+          requireNotNull(options.getString("reminderId")),
+          options.getDouble("generation").toLong())
+      val registration = DeliveryRegistration(
+          identity, options.getDouble("triggerAtMs").toLong(),
+          requireNotNull(options.getString("task")), requireNotNull(options.getString("style")))
+      require(registration.style in DeliveryContract.STYLES)
+      promise.resolve(claimForeground(reactContext, identity, registration).code)
+    } catch (e: Exception) {
+      promise.reject("DELIVERY_REGISTRY_ERROR", e.message, e)
+    }
+  }
+
   /** Returns and clears redacted native receipts (fired, stale, duplicate, expired...). */
   @ReactMethod
   fun drainDeliveryReceipts(promise: Promise) {
@@ -394,6 +412,8 @@ class LafinaReminderModule(private val reactContext: ReactApplicationContext) :
         putBoolean("canScheduleExactAlarms", exact)
         putBoolean("canUseFullScreenIntent", fullScreen)
         putBoolean("notificationsEnabled", NotificationManagerCompat.from(reactContext).areNotificationsEnabled())
+        putString("callChannel", channelStatus(reactContext, createCallChannel(reactContext)))
+        putString("reminderChannel", channelStatus(reactContext, createReminderChannel(reactContext)))
       })
     } catch (e: Exception) {
       promise.reject("PERMISSION_STATUS_ERROR", e.message, e)
@@ -693,36 +713,11 @@ class LafinaReminderModule(private val reactContext: ReactApplicationContext) :
     }
 
     private fun setAlarm(context: Context, registration: DeliveryRegistration): Boolean {
-      val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-      val canScheduleExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || alarmManager.canScheduleExactAlarms()
-      val pendingIntent = triggerPendingIntent(context, registration)
-      if (canScheduleExact) {
-        try {
-          if (!registration.notifyOnly) {
-            // Call-style reminders use setAlarmClock (exempt from Android Doze
-            // 9-minute throttling and OEM background deferral, matching LafinaAlarms).
-            val showIntent = alarmClockShowPendingIntent(context)
-            alarmManager.setAlarmClock(
-                AlarmManager.AlarmClockInfo(registration.triggerAtMs, showIntent),
-                pendingIntent)
-          } else {
-            alarmManager.setExactAndAllowWhileIdle(
-                AlarmManager.RTC_WAKEUP,
-                registration.triggerAtMs,
-                pendingIntent)
-          }
-          bookedExactByReminder[registration.identity.reminderId] = true
-          return true
-        } catch (_: SecurityException) {
-          alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, registration.triggerAtMs, pendingIntent)
-          bookedExactByReminder[registration.identity.reminderId] = false
-          return false
-        }
-      } else {
-        alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, registration.triggerAtMs, pendingIntent)
-        bookedExactByReminder[registration.identity.reminderId] = false
-      }
-      return false
+      val exact = LafinaAlarms.scheduleWakeup(
+          context, registration.triggerAtMs, triggerPendingIntent(context, registration),
+          if (registration.notifyOnly) null else ({ alarmClockShowPendingIntent(context) }))
+      bookedExactByReminder[registration.identity.reminderId] = exact
+      return exact
     }
 
     fun cancelScheduledAlarm(context: Context, reminderId: String, removePersisted: Boolean) {
@@ -793,6 +788,7 @@ class LafinaReminderModule(private val reactContext: ReactApplicationContext) :
           is RestoreAction.Rearm -> try {
             setAlarm(context, action.registration)
           } catch (_: Exception) {
+            cancelIdentity(context, action.registration.identity)
             registry(context).receipt("restore_rejected", action.registration.identity)
           }
           is RestoreAction.FireLate -> showIncomingCall(context, action.registration)
@@ -831,6 +827,7 @@ class LafinaReminderModule(private val reactContext: ReactApplicationContext) :
           try {
             setAlarm(context, action.registration)
           } catch (_: Exception) {
+            cancelIdentity(context, action.registration.identity)
             core.receipt("restore_rejected", action.registration.identity)
           }
         }
@@ -842,11 +839,32 @@ class LafinaReminderModule(private val reactContext: ReactApplicationContext) :
     }
 
     /** Same lock as [handleTriggerIntent], so a broadcast and this claim never both win. */
-    fun claimForeground(context: Context, identity: DeliveryIdentity): ForegroundOutcome {
+    fun claimForeground(
+        context: Context, identity: DeliveryIdentity, recovery: DeliveryRegistration? = null
+    ): ForegroundOutcome {
       synchronized(DELIVERY_LOCK) {
         ensureLegacyCutover(context)
-        val claim = registry(context).claimForeground(identity)
+        val core = registry(context)
+        if (recovery != null && (recovery.identity != identity ||
+            System.currentTimeMillis() - recovery.triggerAtMs !in 0L..DeliveryContract.LATE_GRACE_MS ||
+            core.activeOwner()?.let { it != identity.ownerId } == true)) return ForegroundOutcome.STALE
+        val held = core.get(identity.reminderId)
+        // A delayed native alarm keeps its notification style and lock-screen path
+        // even if the activity pauses during this bridge call.
+        if (held?.identity == identity) {
+          if (held.triggerAtMs > System.currentTimeMillis()) return ForegroundOutcome.STALE
+          val decision = core.claim(identity)
+          cancelIdentity(context, identity)
+          if (decision.outcome == FireOutcome.FIRE) showIncomingCall(context, held)
+          return ForegroundOutcome.ALREADY_CLAIMED
+        }
+        val claim = core.claimForeground(identity)
         claim.superseded?.let { cancelIdentity(context, it.identity) }
+        if (recovery != null && claim.outcome == ForegroundOutcome.CLAIMED) {
+          core.receipt("fired", identity)
+          showIncomingCall(context, recovery)
+          return ForegroundOutcome.ALREADY_CLAIMED
+        }
         return claim.outcome
       }
     }
@@ -947,14 +965,7 @@ class LafinaReminderModule(private val reactContext: ReactApplicationContext) :
           .setFullScreenIntent(fullScreenIntent, true)
       val notification = builder.build()
       notification.flags = notification.flags or Notification.FLAG_INSISTENT
-      try {
-        NotificationManagerCompat.from(context).notify(identity.notificationTag(), CALL_NOTIFICATION_ID, notification)
-        // Evidence that the notification was posted, not that it audibly rang.
-        registry(context).receipt("posted", identity)
-      } catch (_: SecurityException) {
-        // The JS permission preflight provides recovery UI.
-        registry(context).receipt("post_denied", identity)
-      }
+      postAlert(context, identity, channelId, CALL_NOTIFICATION_ID, notification, "posted")
       handCallToVisibleApp(context, identity)
     }
 
@@ -1057,13 +1068,42 @@ class LafinaReminderModule(private val reactContext: ReactApplicationContext) :
           .addAction(0, "Acknowledge", acknowledge)
           .addAction(0, "Snooze $snoozeMin min", snooze)
           .build()
-      try {
-        NotificationManagerCompat.from(context)
-            .notify(identity.notificationTag(), REMINDER_NOTIFICATION_ID, notification)
-        registry(context).receipt("posted_notification", identity)
+      postAlert(context, identity, channelId, REMINDER_NOTIFICATION_ID, notification, "posted_notification")
+    }
+
+    private fun channelStatus(context: Context, id: String): String {
+      if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return "unknown"
+      val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+      val channel = manager.getNotificationChannel(id) ?: return "blocked"
+      if (channel.importance == NotificationManager.IMPORTANCE_NONE) return "blocked"
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+          channel.group?.let { manager.getNotificationChannelGroup(it)?.isBlocked } == true) return "blocked"
+      if (channel.sound == null || channel.importance < NotificationManager.IMPORTANCE_DEFAULT) return "silent"
+      return if (channel.importance < NotificationManager.IMPORTANCE_HIGH) "standard" else "high"
+    }
+
+    private fun postAlert(
+        context: Context, identity: DeliveryIdentity, channelId: String, id: Int,
+        notification: Notification, success: String
+    ) {
+      val outcome = try {
+        val manager = NotificationManagerCompat.from(context)
+        if (!manager.areNotificationsEnabled() || channelStatus(context, channelId) == "blocked") {
+          "post_denied"
+        } else {
+          manager.notify(identity.notificationTag(), id, notification)
+          success
+        }
       } catch (_: SecurityException) {
-        registry(context).receipt("post_denied", identity)
+        "post_denied"
+      } catch (_: Exception) {
+        "post_failed"
       }
+      registry(context).receipt(outcome, identity)
+    }
+
+    fun recordLockScreenOpened(context: Context, identity: DeliveryIdentity) = synchronized(DELIVERY_LOCK) {
+      if (isRingingCall(context, identity)) registry(context).receipt("lock_screen_opened", identity)
     }
 
     private fun createReminderChannel(context: Context): String {
@@ -1211,21 +1251,13 @@ class LafinaReminderModule(private val reactContext: ReactApplicationContext) :
         useAlarmClock: Boolean = false
     ) {
       val intent = PendingIntent.getBroadcast(context, 7304, deadlineIntent(context, identity), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-      val alarms = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-      val canScheduleExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || alarms.canScheduleExactAlarms()
-      if (canScheduleExact) {
-        try {
-          if (useAlarmClock) {
-            val showIntent = alarmClockShowPendingIntent(context)
-            alarms.setAlarmClock(AlarmManager.AlarmClockInfo(at, showIntent), intent)
-          } else {
-            alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, intent)
-          }
-          return
-        } catch (_: SecurityException) {
-        }
+      try {
+        LafinaAlarms.scheduleWakeup(
+            context, at, intent, if (useAlarmClock) ({ alarmClockShowPendingIntent(context) }) else null)
+      } catch (_: Exception) {
+        // The notification has its own timeout. Still present the current call.
+        registry(context).receipt("deadline_failed", identity)
       }
-      alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, intent)
     }
 
     fun handleCallDeadline(context: Context, intent: Intent) = synchronized(DELIVERY_LOCK) {

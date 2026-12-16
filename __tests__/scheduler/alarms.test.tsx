@@ -153,6 +153,40 @@ describe('schedule mirror', () => {
 });
 
 describe('native bridge', () => {
+  it('retries a rejection, hides unconfirmed rings and clears the warning after recovery', async () => {
+    const alarm = alarmsStore.create(user, {hour: 7, minute: 0});
+    const id = alarm.id;
+    LafinaAlarm.reconcile
+      .mockRejectedValueOnce(new Error('rejected'))
+      .mockResolvedValueOnce([{id, nextTriggerMs: null, failed: true}]);
+    await reconcileAlarms(user);
+    expect(LafinaAlarm.reconcile).toHaveBeenCalledTimes(2);
+    expect(alarmsStore.get(id, user)?.lastOutcome).toBe('booking_failed');
+    expect(nextAlarm(user)).toBeNull();
+    LafinaAlarm.reconcile.mockResolvedValueOnce([
+      {id, nextTriggerMs: Date.now() + 30_000},
+    ]);
+    await reconcileAlarms(user);
+    expect(alarmsStore.get(id, user)?.lastOutcome).toBe('registered');
+    expect(nextAlarm(user)?.alarm.id).toBe(id);
+  });
+
+  it('keeps other accepted alarms and reports an inexact booking separately', async () => {
+    const first = alarmsStore.create(user, {hour: 7, minute: 0});
+    const second = alarmsStore.create(user, {hour: 8, minute: 0});
+    const result = [
+      {id: first.id, nextTriggerMs: Date.now() + 30000, exact: false},
+    ];
+    LafinaAlarm.reconcile
+      .mockResolvedValueOnce(result)
+      .mockResolvedValueOnce(result);
+    await reconcileAlarms(user);
+    expect(alarmsStore.get(first.id, user)?.lastOutcome).toBe('booked_inexact');
+    expect(alarmsStore.get(second.id, user)?.lastOutcome).toBe(
+      'booking_failed',
+    );
+  });
+
   it('hands native exactly the owner’s alarms and stores the next ring', async () => {
     const alarm = alarmsStore.create(user, {
       hour: 7,

@@ -264,6 +264,18 @@ export const deliveryStore = {
     );
   },
 
+  hasNativeFire: (
+    reminderId: string,
+    userId: string,
+    generation: number,
+  ): boolean =>
+    !!db.executeSync(
+      `SELECT 1 FROM reminder_delivery_events
+        WHERE reminder_id = ? AND user_id = ? AND generation = ?
+          AND origin = 'native' AND event = 'fired' LIMIT 1`,
+      [reminderId, userId, generation],
+    ).rows?.length,
+
   listEvents: (
     reminderId: string,
   ): Array<{

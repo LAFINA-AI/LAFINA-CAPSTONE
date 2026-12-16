@@ -46,6 +46,7 @@ describe('Batch 2 card Edit buttons and inline-edit fixes', () => {
   });
 
   beforeEach(() => {
+    jest.useFakeTimers({now: refNow});
     db.executeSync('DELETE FROM alarms');
     db.executeSync('DELETE FROM reminders');
     db.executeSync('DELETE FROM tasks');
@@ -68,6 +69,10 @@ describe('Batch 2 card Edit buttons and inline-edit fixes', () => {
         now,
       ],
     );
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
   });
 
   test('ActionCardHost renders Edit button and inline editor on ReminderDraftCard, CalendarDraftCard, and NoteDraftCard', () => {
